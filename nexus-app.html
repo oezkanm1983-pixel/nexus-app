@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>NEXUS PRO | Terminal</title>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@300;400;600;800&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg: #040408;
+            --glass: rgba(18, 18, 32, 0.7);
+            --border: rgba(255, 255, 255, 0.08);
+            --text: #ffffff;
+            --text-dim: #94a3b8;
+            --green: #00ff88;
+            --red: #ff3366;
+            --blue: #00d2ff;
+            --gold: #ffcc00;
+            --accent-grad: linear-gradient(135deg, #00ff88, #00d2ff);
+            --st: env(safe-area-inset-top, 0px);
+            --sb: env(safe-area-inset-bottom, 0px);
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        
+        body {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            background: var(--bg);
+            background-image: radial-gradient(circle at 50% 0%, #1a1a3a 0%, #040408 100%);
+            color: var(--text);
+            height: 100vh;
+            overflow: hidden;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        /* HEADER */
+        .header {
+            position: fixed; top: 0; left: 0; right: 0; z-index: 100;
+            padding: calc(var(--st) + 15px) 20px 15px;
+            background: rgba(4, 4, 8, 0.8);
+            backdrop-filter: blur(10px);
+            display: flex; align-items: center; justify-content: space-between;
+            border-bottom: 1px solid var(--border);
+        }
+        .logo-wrap { display: flex; align-items: center; gap: 10px; }
+        .logo-icon { 
+            width: 32px; height: 32px; border-radius: 8px; 
+            background: var(--accent-grad);
+            display: flex; align-items: center; justify-content: center;
+            font-size: 18px; box-shadow: 0 0 15px rgba(0, 255, 136, 0.3);
+        }
+        .logo-text { font-weight: 800; font-size: 18px; letter-spacing: -0.5px; }
+        .live-tag {
+            font-family: 'JetBrains Mono', monospace; font-size: 10px;
+            padding: 4px 8px; border-radius: 20px;
+            background: rgba(0, 255, 136, 0.1); color: var(--green);
+            display: flex; align-items: center; gap: 5px; border: 1px solid rgba(0, 255, 136, 0.2);
+        }
+        .dot { width: 6px; height: 6px; background: var(--green); border-radius: 50%; animation: pulse 1.5s infinite; }
+        @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.3; } 100% { opacity: 1; } }
+
+        /* MAIN CONTENT AREA */
+        .content {
+            position: absolute; top: calc(var(--st) + 65px); bottom: calc(75px + var(--sb));
+            left: 0; right: 0; overflow-y: scroll; padding: 15px;
+            -webkit-overflow-scrolling: touch; touch-action: pan-y;
+        }
+
+        /* SIGNAL CARD */
+        .card {
+            background: var(--glass);
+            backdrop-filter: blur(15px);
+            border: 1px solid var(--border);
+            border-radius: 24px;
+            padding: 20px;
+            margin-bottom: 20px;
+            position: relative;
+            overflow: hidden;
+        }
+        .card.long { border-left: 4px solid var(--green); }
+        .card.short { border-left: 4px solid var(--red); }
+
+        .card-head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px; }
+        .coin-info { display: flex; align-items: center; gap: 12px; }
+        .coin-icon { width: 44px; height: 44px; border-radius: 50%; background: #1a1a2e; padding: 2px; }
+        .coin-name { font-weight: 800; font-size: 20px; }
+        .badge { 
+            font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;
+            padding: 4px 10px; border-radius: 8px; text-transform: uppercase;
+        }
+        .badge.long { background: rgba(0, 255, 136, 0.15); color: var(--green); }
+        .badge.short { background: rgba(255, 51, 102, 0.15); color: var(--red); }
+
+        /* MAIN VALUES (ENTRY, SL) */
+        .main-values { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 15px; }
+        .val-box { 
+            background: rgba(255, 255, 255, 0.03); padding: 12px; border-radius: 16px; 
+            text-align: center; border: 1px solid var(--border);
+        }
+        .val-label { font-size: 10px; color: var(--text-dim); text-transform: uppercase; margin-bottom: 4px; letter-spacing: 1px; }
+        .val-num { font-family: 'JetBrains Mono', monospace; font-size: 16px; font-weight: 700; }
+        .val-num.entry { color: var(--blue); }
+        .val-num.sl { color: var(--red); }
+
+        /* TARGETS (TP) */
+        .targets { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 15px; }
+        .tp-box { 
+            background: rgba(255, 255, 255, 0.03); padding: 10px 5px; border-radius: 14px; 
+            text-align: center; border: 1px solid var(--border);
+        }
+        .tp-label { font-size: 9px; color: var(--text-dim); margin-bottom: 3px; }
+        .tp-num { font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 700; color: var(--green); }
+        .tp-rr { font-size: 9px; color: var(--gold); margin-top: 2px; opacity: 0.8; }
+
+        /* SCORE BAR */
+        .score-wrap { margin-top: 15px; }
+        .score-meta { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 6px; font-weight: 600; }
+        .score-bar { height: 6px; background: rgba(255,255,255,0.05); border-radius: 10px; overflow: hidden; }
+        .score-fill { height: 100%; border-radius: 10px; transition: width 1s ease-out; }
+
+        /* NAV BAR */
+        .nav {
+            position: fixed; bottom: 0; left: 0; right: 0; height: calc(70px + var(--sb));
+            background: rgba(12, 12, 20, 0.9); border-top: 1px solid var(--border);
+            display: flex; justify-content: space-around; align-items: center;
+            padding-bottom: var(--sb); backdrop-filter: blur(20px); z-index: 100;
+        }
+        .nav-item { 
+            display: flex; flex-direction: column; align-items: center; gap: 5px; 
+            color: var(--text-dim); font-size: 10px; font-weight: 600; text-decoration: none;
+        }
+        .nav-item.active { color: var(--green); }
+        .nav-item svg { width: 24px; height: 24px; }
+
+        .section-title { font-size: 13px; font-weight: 800; color: var(--text-dim); margin: 10px 5px; text-transform: uppercase; letter-spacing: 1.5px; }
+        
+        /* SCROLLBAR HIDE */
+        ::-webkit-scrollbar { display: none; }
+    </style>
+</head>
+<body>
+
+    <div class="header">
+        <div class="logo-wrap">
+            <div class="logo-icon">⚡</div>
+            <div class="logo-text">NEXUS PRO</div>
+        </div>
+        <div class="live-tag">
+            <div class="dot"></div> LIVE
+        </div>
+    </div>
+
+    <div class="content" id="app-content">
+        <div class="section-title">📡 Aktuelle Signale</div>
+        <div id="signal-list">
+            <div style="text-align: center; padding: 50px; color: var(--text-dim);">Suche nach Signalen...</div>
+        </div>
+    </div>
+
+    <nav class="nav">
+        <a href="#" class="nav-item active">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+            Signale
+        </a>
+        <a href="#" class="nav-item">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path></svg>
+            Markt
+        </a>
+        <a href="#" class="nav-item">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
+            Settings
+        </a>
+    </nav>
+
+    <script>
+        const API_URL = 'https://oezkanmutluer.pythonanywhere.com/api/signals';
+        const LOGO_BASE = 'https://cryptologos.cc/logos/';
+
+        function getLogo(coin) {
+            const map = { 'BTC': 'bitcoin-btc', 'ETH': 'ethereum-eth', 'SOL': 'solana-sol', 'AVAX': 'avalanche-avax', 'DOT': 'polkadot-new-dot' };
+            const slug = map[coin] || 'bitcoin-btc';
+            return `${LOGO_BASE}${slug}-logo.png`;
+        }
+
+        function formatPrice(p) {
+            return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: p < 1 ? 4 : 2 }).format(p);
+        }
+
+        async function fetchSignals() {
+            try {
+                const response = await fetch(API_URL);
+                const signals = await response.json();
+                const container = document.getElementById('signal-list');
+                
+                if (signals.length === 0) {
+                    container.innerHTML = '<div class="card"><div style="text-align:center;color:var(--text-dim);">Warten auf Signale von TradingView...</div></div>';
+                    return;
+                }
+
+                container.innerHTML = signals.map(s => {
+                    const isLong = s.dir === 'LONG';
+                    const scoreColor = s.score > 80 ? varName('--green') : (s.score > 60 ? varName('--blue') : varName('--gold'));
+                    
+                    return `
+                        <div class="card ${isLong ? 'long' : 'short'}">
+                            <div class="card-head">
+                                <div class="coin-info">
+                                    <img src="${getLogo(s.coin)}" class="coin-icon">
+                                    <div>
+                                        <div class="coin-name">${s.coin}</div>
+                                        <div style="font-size:10px; color:var(--text-dim)">vor ${timeAgo(s.ts)}</div>
+                                    </div>
+                                </div>
+                                <div class="badge ${isLong ? 'long' : 'short'}">${s.dir}</div>
+                            </div>
+
+                            <div class="main-values">
+                                <div class="val-box">
+                                    <div class="val-label">Entry Price</div>
+                                    <div class="val-num entry">${formatPrice(s.entry)}</div>
+                                </div>
+                                <div class="val-box">
+                                    <div class="val-label">Stop Loss</div>
+                                    <div class="val-num sl">${formatPrice(s.sl)}</div>
+                                </div>
+                            </div>
+
+                            <div class="targets">
+                                <div class="tp-box">
+                                    <div class="tp-label">TP 1</div>
+                                    <div class="tp-num">${formatPrice(s.tp1)}</div>
+                                    <div class="tp-rr">1:2 R:R</div>
+                                </div>
+                                <div class="tp-box">
+                                    <div class="tp-label">TP 2</div>
+                                    <div class="tp-num">${formatPrice(s.tp2)}</div>
+                                    <div class="tp-rr">1:4 R:R</div>
+                                </div>
+                                <div class="tp-box">
+                                    <div class="tp-label">TP 3</div>
+                                    <div class="tp-num">${formatPrice(s.tp3)}</div>
+                                    <div class="tp-rr">1:7 R:R</div>
+                                </div>
+                            </div>
+
+                            <div class="score-wrap">
+                                <div class="score-meta">
+                                    <span>Signal Score</span>
+                                    <span style="color:${scoreColor}">${s.score}%</span>
+                                </div>
+                                <div class="score-bar">
+                                    <div class="score-fill" style="width:${s.score}%; background:${scoreColor}; box-shadow: 0 0 10px ${scoreColor}66;"></div>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            } catch (e) {
+                console.error("API Error", e);
+            }
+        }
+
+        function varName(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).strip(); }
+        
+        function timeAgo(ts) {
+            const diff = Math.floor((Date.now() - ts) / 1000);
+            if (diff < 60) return diff + 's';
+            if (diff < 3600) return Math.floor(diff / 60) + 'm';
+            return Math.floor(diff / 3600) + 'h';
+        }
+
+        setInterval(fetchSignals, 5000);
+        fetchSignals();
+    </script>
+</body>
+</html>
