@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Coin Scanner – Python Script</title>
+<style>
+  :root {
+    --bg: #0d1117; --surface: #161b22; --border: #30363d;
+    --green: #3fb950; --red: #f85149; --yellow: #d29922;
+    --blue: #58a6ff; --purple: #bc8cff; --orange: #ffa657;
+    --text: #e6edf3; --muted: #8b949e;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    line-height: 1.6; padding: 24px;
+  }
+  .header {
+    background: linear-gradient(135deg, #1a2332 0%, #0d2137 100%);
+    border: 1px solid var(--border); border-radius: 12px;
+    padding: 28px 32px; margin-bottom: 24px;
+    display: flex; align-items: center; gap: 20px;
+  }
+  .header-icon { font-size: 3rem; }
+  .header h1 { font-size: 1.8rem; color: var(--blue); margin-bottom: 4px; }
+  .header p  { color: var(--muted); font-size: 0.95rem; }
+  .badges { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .badge {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 20px; padding: 3px 12px; font-size: 0.78rem;
+    color: var(--muted);
+  }
+  .badge.green { border-color: var(--green); color: var(--green); }
+  .badge.blue  { border-color: var(--blue);  color: var(--blue);  }
+
+  /* Install box */
+  .install-box {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 20px 24px; margin-bottom: 24px;
+  }
+  .install-box h2 { color: var(--yellow); font-size: 1rem; margin-bottom: 12px; }
+  .cmd-block {
+    background: #010409; border: 1px solid var(--border); border-radius: 8px;
+    padding: 12px 16px; font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 0.88rem; color: var(--green); margin-bottom: 8px;
+    white-space: pre; overflow-x: auto;
+  }
+  .cmd-block .comment { color: var(--muted); }
+  .step-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 12px; margin-top: 16px;
+  }
+  .step {
+    background: #010409; border: 1px solid var(--border);
+    border-radius: 8px; padding: 14px;
+  }
+  .step .num {
+    font-size: 1.4rem; font-weight: bold; color: var(--blue);
+    margin-bottom: 4px;
+  }
+  .step h3 { font-size: 0.85rem; color: var(--text); margin-bottom: 4px; }
+  .step p  { font-size: 0.78rem; color: var(--muted); }
+
+  /* Code block */
+  .code-container {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; overflow: hidden; margin-bottom: 24px;
+  }
+  .code-header {
+    background: #1c2128; border-bottom: 1px solid var(--border);
+    padding: 10px 16px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .code-header .dots { display: flex; gap: 6px; }
+  .dot {
+    width: 12px; height: 12px; border-radius: 50%;
+  }
+  .dot-red { background: #ff5f57; }
+  .dot-yellow { background: #ffbd2e; }
+  .dot-green { background: #28c840; }
+  .code-header .filename { color: var(--muted); font-size: 0.85rem; font-family: monospace; }
+  .copy-btn {
+    background: var(--surface); border: 1px solid var(--border);
+    color: var(--muted); padding: 4px 12px; border-radius: 6px;
+    cursor: pointer; font-size: 0.78rem; transition: all 0.2s;
+  }
+  .copy-btn:hover { border-color: var(--blue); color: var(--blue); }
+
+  pre {
+    overflow-x: auto; padding: 20px;
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 0.82rem; line-height: 1.6; counter-reset: line;
+  }
+  pre code { display: block; }
+  /* Syntax highlight */
+  .kw  { color: #ff7b72; }   /* keywords */
+  .fn  { color: #d2a8ff; }   /* functions */
+  .st  { color: #a5d6ff; }   /* strings */
+  .cm  { color: #8b949e; font-style: italic; } /* comments */
+  .nm  { color: #ffa657; }   /* numbers */
+  .cl  { color: #79c0ff; }   /* class names */
+  .dc  { color: #58a6ff; }   /* decorators */
+
+  /* Signal examples */
+  .signals-section {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 16px;
+    margin-bottom: 24px;
+  }
+  .signal-card {
+    border-radius: 10px; padding: 20px; border: 1px solid;
+  }
+  .signal-card.long  { background: #0d1f13; border-color: #238636; }
+  .signal-card.short { background: #1f0d0d; border-color: #8b1a1a; }
+  .signal-card .sig-header {
+    font-size: 1.1rem; font-weight: bold; margin-bottom: 12px;
+  }
+  .signal-card.long  .sig-header { color: var(--green); }
+  .signal-card.short .sig-header { color: var(--red);   }
+  .sig-row { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 0.85rem; }
+  .sig-row .label { color: var(--muted); }
+  .sig-row .value { font-family: monospace; }
+
+  /* Config table */
+  .config-section {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 20px 24px; margin-bottom: 24px;
+  }
+  .config-section h2 { color: var(--orange); font-size: 1rem; margin-bottom: 16px; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  th { text-align: left; color: var(--muted); border-bottom: 1px solid var(--border); padding: 6px 10px; font-weight: 500; }
+  td { padding: 8px 10px; border-bottom: 1px solid #1c2128; }
+  td:first-child { font-family: monospace; color: var(--orange); }
+  td:nth-child(2) { color: var(--blue); font-family: monospace; }
+  td:last-child { color: var(--muted); font-size: 0.8rem; }
+
+  @media print {
+    body { background: white; color: black; }
+    .install-box, .signals-section, .config-section { border: 1px solid #ccc; }
+    .code-container { border: 1px solid #ccc; }
+    pre { font-size: 0.72rem; }
+  }
+</style>
+</head>
+<body>
+
+<!-- HEADER -->
+<div class="header">
+  <div class="header-icon">📡</div>
+  <div>
+    <h1>Coin Scanner – Discord Alerts</h1>
+    <p>TradingView-unabhängiger Scanner · Läuft lokal auf deinem PC · Sendet Long/Short Signale an Discord</p>
+    <div class="badges">
+      <span class="badge green">Python 3.10+</span>
+      <span class="badge blue">CCXT · Pandas · Requests</span>
+      <span class="badge">Binance / Bybit / OKX</span>
+      <span class="badge">Discord Webhook</span>
+    </div>
+  </div>
+</div>
+
+<!-- SETUP ANLEITUNG -->
+<div class="install-box">
+  <h2>⚡ Setup in 3 Schritten</h2>
+  <div class="step-grid">
+    <div class="step">
+      <div class="num">1</div>
+      <h3>Python installieren</h3>
+      <p>python.org herunterladen, Version 3.10 oder neuer</p>
+    </div>
+    <div class="step">
+      <div class="num">2</div>
+      <h3>Pakete installieren</h3>
+      <p>Terminal öffnen, Befehl unten ausführen</p>
+    </div>
+    <div class="step">
+      <div class="num">3</div>
+      <h3>Webhook eintragen</h3>
+      <p>Discord → Kanal → Einstellungen → Integrationen → Webhooks</p>
+    </div>
+    <div class="step">
+      <div class="num">4</div>
+      <h3>Starten!</h3>
+      <p>python trading_scanner.py</p>
+    </div>
+  </div>
+  <div class="cmd-block"><span class="comment"># Pakete installieren (einmalig):</span>
+pip install ccxt pandas numpy requests
+
+<span class="comment"># Scanner starten:</span>
+python trading_scanner.py</div>
+</div>
+
+<!-- SIGNAL BEISPIELE -->
+<div class="signals-section">
+  <div class="signal-card long">
+    <div class="sig-header">🟢 LONG Signal Beispiel</div>
+    <div class="sig-row"><span class="label">Coin</span><span class="value">BTC/USDT</span></div>
+    <div class="sig-row"><span class="label">Preis</span><span class="value">67,420.50 USDT</span></div>
+    <div class="sig-row"><span class="label">RSI</span><span class="value">28.4 (Oversold)</span></div>
+    <div class="sig-row"><span class="label">Score</span><span class="value">8 / 10</span></div>
+    <div class="sig-row"><span class="label">Take Profit</span><span class="value">68,650.00 USDT</span></div>
+    <div class="sig-row"><span class="label">Stop Loss</span><span class="value">66,500.00 USDT</span></div>
+    <div class="sig-row"><span class="label">Gründe</span><span class="value">RSI Oversold, EMA Bullish, MACD Cross</span></div>
+  </div>
+  <div class="signal-card short">
+    <div class="sig-header">🔴 SHORT Signal Beispiel</div>
+    <div class="sig-row"><span class="label">Coin</span><span class="value">ETH/USDT</span></div>
+    <div class="sig-row"><span class="label">Preis</span><span class="value">3,512.80 USDT</span></div>
+    <div class="sig-row"><span class="label">RSI</span><span class="value">74.2 (Overbought)</span></div>
+    <div class="sig-row"><span class="label">Score</span><span class="value">7 / 10</span></div>
+    <div class="sig-row"><span class="label">Take Profit</span><span class="value">3,380.00 USDT</span></div>
+    <div class="sig-row"><span class="label">Stop Loss</span><span class="value">3,600.00 USDT</span></div>
+    <div class="sig-row"><span class="label">Gründe</span><span class="value">RSI Overbought, BB Upper, MACD Bearish</span></div>
+  </div>
+</div>
+
+<!-- KONFIGURATION -->
+<div class="config-section">
+  <h2>⚙️ Konfiguration (oben im Script anpassen)</h2>
+  <table>
+    <tr><th>Variable</th><th>Standard</th><th>Beschreibung</th></tr>
+    <tr><td>DISCORD_WEBHOOK_URL</td><td>"DEIN_WEBHOOK..."</td><td>Pflichtfeld – Discord Webhook URL</td></tr>
+    <tr><td>EXCHANGE_NAME</td><td>"binance"</td><td>Exchange: binance, bybit, kucoin, okx</td></tr>
+    <tr><td>TIMEFRAME</td><td>"1h"</td><td>Kerzen-Zeitrahmen: 15m, 30m, 1h, 4h, 1d</td></tr>
+    <tr><td>SCAN_INTERVAL</td><td>300</td><td>Sekunden zwischen Scans (300 = 5 Minuten)</td></tr>
+    <tr><td>RSI_OVERSOLD</td><td>30</td><td>RSI-Schwelle für Long-Signal</td></tr>
+    <tr><td>RSI_OVERBOUGHT</td><td>70</td><td>RSI-Schwelle für Short-Signal</td></tr>
+    <tr><td>MIN_SCORE</td><td>5</td><td>Mindest-Score für ein Signal (im Code)</td></tr>
+    <tr><td>COINS</td><td>20 Coins</td><td>Liste der zu scannenden Paare</td></tr>
+  </table>
+</div>
+
+<!-- PYTHON CODE -->
+<div class="code-container">
+  <div class="code-header">
+    <div class="dots">
+      <div class="dot dot-red"></div>
+      <div class="dot dot-yellow"></div>
+      <div class="dot dot-green"></div>
+    </div>
+    <span class="filename">trading_scanner.py</span>
+    <button class="copy-btn" onclick="copyCode()">📋 Kopieren</button>
+  </div>
+  <pre id="codeBlock"><code>
+<span class="cm">#!/usr/bin/env python3</span>
+<span class="cm">"""
+TradingView-unabhängiger Coin-Scanner mit Discord-Alerts
+Sendet Long/Short Signale an Discord Webhook
+"""</span>
+
+<span class="kw">import</span> ccxt
+<span class="kw">import</span> pandas <span class="kw">as</span> pd
+<span class="kw">import</span> numpy <span class="kw">as</span> np
+<span class="kw">import</span> requests
+<span class="kw">import</span> time
+<span class="kw">import</span> json
+<span class="kw">from</span> datetime <span class="kw">import</span> datetime
+
+<span class="cm"># ============================================================
+#  KONFIGURATION – hier anpassen!
+# ============================================================</span>
+
+DISCORD_WEBHOOK_URL = <span class="st">"DEIN_DISCORD_WEBHOOK_URL_HIER"</span>
+
+EXCHANGE_NAME = <span class="st">"binance"</span>   <span class="cm"># "binance", "bybit", "kucoin", "okx"</span>
+
+COINS = [
+    <span class="st">"BTC/USDT"</span>, <span class="st">"ETH/USDT"</span>, <span class="st">"BNB/USDT"</span>, <span class="st">"SOL/USDT"</span>, <span class="st">"XRP/USDT"</span>,
+    <span class="st">"ADA/USDT"</span>, <span class="st">"DOGE/USDT"</span>, <span class="st">"AVAX/USDT"</span>, <span class="st">"DOT/USDT"</span>, <span class="st">"MATIC/USDT"</span>,
+    <span class="st">"LINK/USDT"</span>, <span class="st">"LTC/USDT"</span>, <span class="st">"UNI/USDT"</span>, <span class="st">"ATOM/USDT"</span>, <span class="st">"FIL/USDT"</span>,
+    <span class="st">"APT/USDT"</span>, <span class="st">"ARB/USDT"</span>, <span class="st">"OP/USDT"</span>, <span class="st">"INJ/USDT"</span>, <span class="st">"SUI/USDT"</span>,
+]
+
+TIMEFRAME       = <span class="st">"1h"</span>    <span class="cm"># "15m", "30m", "1h", "4h", "1d"</span>
+SCAN_INTERVAL   = <span class="nm">300</span>     <span class="cm"># Sekunden zwischen Scans</span>
+
+RSI_PERIOD      = <span class="nm">14</span>
+RSI_OVERSOLD    = <span class="nm">30</span>
+RSI_OVERBOUGHT  = <span class="nm">70</span>
+
+EMA_FAST        = <span class="nm">9</span>
+EMA_SLOW        = <span class="nm">21</span>
+EMA_TREND       = <span class="nm">50</span>
+
+MACD_FAST       = <span class="nm">12</span>
+MACD_SLOW       = <span class="nm">26</span>
+MACD_SIGNAL     = <span class="nm">9</span>
+
+BB_PERIOD       = <span class="nm">20</span>
+BB_STD          = <span class="nm">2.0</span>
+
+<span class="cm"># ============================================================
+#  INDIKATOR-FUNKTIONEN
+# ============================================================</span>
+
+<span class="kw">def</span> <span class="fn">rsi</span>(series, period=<span class="nm">14</span>):
+    delta = series.diff()
+    gain  = delta.clip(lower=<span class="nm">0</span>).rolling(period).mean()
+    loss  = (-delta.clip(upper=<span class="nm">0</span>)).rolling(period).mean()
+    rs    = gain / loss.replace(<span class="nm">0</span>, np.nan)
+    <span class="kw">return</span> <span class="nm">100</span> - (<span class="nm">100</span> / (<span class="nm">1</span> + rs))
+
+<span class="kw">def</span> <span class="fn">ema</span>(series, period):
+    <span class="kw">return</span> series.ewm(span=period, adjust=<span class="kw">False</span>).mean()
+
+<span class="kw">def</span> <span class="fn">macd</span>(series, fast=<span class="nm">12</span>, slow=<span class="nm">26</span>, signal=<span class="nm">9</span>):
+    macd_line   = ema(series, fast) - ema(series, slow)
+    signal_line = ema(macd_line, signal)
+    histogram   = macd_line - signal_line
+    <span class="kw">return</span> macd_line, signal_line, histogram
+
+<span class="kw">def</span> <span class="fn">bollinger_bands</span>(series, period=<span class="nm">20</span>, std_mult=<span class="nm">2.0</span>):
+    middle = series.rolling(period).mean()
+    std    = series.rolling(period).std()
+    <span class="kw">return</span> middle + std_mult * std, middle, middle - std_mult * std
+
+<span class="kw">def</span> <span class="fn">atr</span>(high, low, close, period=<span class="nm">14</span>):
+    tr = pd.concat([
+        high - low,
+        (high - close.shift()).abs(),
+        (low  - close.shift()).abs()
+    ], axis=<span class="nm">1</span>).max(axis=<span class="nm">1</span>)
+    <span class="kw">return</span> tr.rolling(period).mean()
+
+<span class="cm"># ============================================================
+#  SIGNAL-LOGIK
+# ============================================================</span>
+
+<span class="kw">def</span> <span class="fn">analyze</span>(df, symbol):
+    close = df[<span class="st">"close"</span>]
+    high  = df[<span class="st">"high"</span>]
+    low   = df[<span class="st">"low"</span>]
+
+    rsi_val              = rsi(close, RSI_PERIOD)
+    ema_fast_val         = ema(close, EMA_FAST)
+    ema_slow_val         = ema(close, EMA_SLOW)
+    ema_trend_val        = ema(close, EMA_TREND)
+    macd_l, sig_l, hist  = macd(close, MACD_FAST, MACD_SLOW, MACD_SIGNAL)
+    bbu, _, bbl          = bollinger_bands(close, BB_PERIOD, BB_STD)
+    atr_val              = atr(high, low, close)
+
+    r, r1   = rsi_val.iloc[-<span class="nm">1</span>],      rsi_val.iloc[-<span class="nm">2</span>]
+    ef, es  = ema_fast_val.iloc[-<span class="nm">1</span>],   ema_slow_val.iloc[-<span class="nm">1</span>]
+    ef1,es1 = ema_fast_val.iloc[-<span class="nm">2</span>],   ema_slow_val.iloc[-<span class="nm">2</span>]
+    et      = ema_trend_val.iloc[-<span class="nm">1</span>]
+    ml,ml1  = macd_l.iloc[-<span class="nm">1</span>],        macd_l.iloc[-<span class="nm">2</span>]
+    sl,sl1  = sig_l.iloc[-<span class="nm">1</span>],         sig_l.iloc[-<span class="nm">2</span>]
+    hi      = hist.iloc[-<span class="nm">1</span>]
+    price   = close.iloc[-<span class="nm">1</span>]
+    a       = atr_val.iloc[-<span class="nm">1</span>]
+
+    reasons_long, reasons_short = [], []
+    score_long  = score_short = <span class="nm">0</span>
+
+    <span class="cm"># RSI</span>
+    <span class="kw">if</span> r < RSI_OVERSOLD:
+        reasons_long.append(<span class="fn">f</span><span class="st">"RSI überverkauft ({r:.1f})"</span>); score_long += <span class="nm">2</span>
+    <span class="kw">if</span> r > RSI_OVERBOUGHT:
+        reasons_short.append(<span class="fn">f</span><span class="st">"RSI überkauft ({r:.1f})"</span>); score_short += <span class="nm">2</span>
+    <span class="kw">if</span> r1 < RSI_OVERSOLD <span class="kw">and</span> r >= RSI_OVERSOLD:
+        reasons_long.append(<span class="fn">f</span><span class="st">"RSI Crossover aus Oversold ({r:.1f})"</span>); score_long += <span class="nm">3</span>
+    <span class="kw">if</span> r1 > RSI_OVERBOUGHT <span class="kw">and</span> r <= RSI_OVERBOUGHT:
+        reasons_short.append(<span class="fn">f</span><span class="st">"RSI Crossover aus Overbought ({r:.1f})"</span>); score_short += <span class="nm">3</span>
+
+    <span class="cm"># EMA</span>
+    <span class="kw">if</span> ef > es <span class="kw">and</span> price > et:
+        reasons_long.append(<span class="st">"EMA Bullish"</span>); score_long += <span class="nm">2</span>
+    <span class="kw">if</span> ef < es <span class="kw">and</span> price < et:
+        reasons_short.append(<span class="st">"EMA Bearish"</span>); score_short += <span class="nm">2</span>
+    <span class="kw">if</span> ef1 <= es1 <span class="kw">and</span> ef > es:
+        reasons_long.append(<span class="st">"Golden Cross!"</span>); score_long += <span class="nm">4</span>
+    <span class="kw">if</span> ef1 >= es1 <span class="kw">and</span> ef < es:
+        reasons_short.append(<span class="st">"Death Cross!"</span>); score_short += <span class="nm">4</span>
+
+    <span class="cm"># MACD</span>
+    <span class="kw">if</span> ml1 <= sl1 <span class="kw">and</span> ml > sl:
+        reasons_long.append(<span class="st">"MACD Bullish Crossover"</span>); score_long += <span class="nm">3</span>
+    <span class="kw">if</span> ml1 >= sl1 <span class="kw">and</span> ml < sl:
+        reasons_short.append(<span class="st">"MACD Bearish Crossover"</span>); score_short += <span class="nm">3</span>
+
+    <span class="cm"># Bollinger Bands</span>
+    <span class="kw">if</span> price <= bbl.iloc[-<span class="nm">1</span>]:
+        reasons_long.append(<span class="st">"Preis am unteren BB"</span>); score_long += <span class="nm">2</span>
+    <span class="kw">if</span> price >= bbu.iloc[-<span class="nm">1</span>]:
+        reasons_short.append(<span class="st">"Preis am oberen BB"</span>); score_short += <span class="nm">2</span>
+
+    MIN_SCORE = <span class="nm">5</span>
+    <span class="kw">if</span> score_long >= MIN_SCORE <span class="kw">and</span> score_long > score_short:
+        <span class="kw">return</span> {<span class="st">"symbol"</span>: symbol, <span class="st">"direction"</span>: <span class="st">"LONG"</span>,
+                <span class="st">"price"</span>: price, <span class="st">"rsi"</span>: r, <span class="st">"score"</span>: score_long,
+                <span class="st">"reasons"</span>: reasons_long, <span class="st">"atr"</span>: a}
+    <span class="kw">if</span> score_short >= MIN_SCORE <span class="kw">and</span> score_short > score_long:
+        <span class="kw">return</span> {<span class="st">"symbol"</span>: symbol, <span class="st">"direction"</span>: <span class="st">"SHORT"</span>,
+                <span class="st">"price"</span>: price, <span class="st">"rsi"</span>: r, <span class="st">"score"</span>: score_short,
+                <span class="st">"reasons"</span>: reasons_short, <span class="st">"atr"</span>: a}
+    <span class="kw">return None</span>
+
+<span class="cm"># ============================================================
+#  DISCORD
+# ============================================================</span>
+
+<span class="kw">def</span> <span class="fn">send_discord</span>(signal):
+    direction = signal[<span class="st">"direction"</span>]
+    emoji     = <span class="st">"🟢"</span> <span class="kw">if</span> direction == <span class="st">"LONG"</span> <span class="kw">else</span> <span class="st">"🔴"</span>
+    color     = <span class="nm">0x00FF88</span> <span class="kw">if</span> direction == <span class="st">"LONG"</span> <span class="kw">else</span> <span class="nm">0xFF4444</span>
+    tp = signal[<span class="st">"price"</span>] + signal[<span class="st">"atr"</span>] * <span class="nm">2</span> <span class="kw">if</span> direction == <span class="st">"LONG"</span> \
+         <span class="kw">else</span> signal[<span class="st">"price"</span>] - signal[<span class="st">"atr"</span>] * <span class="nm">2</span>
+    sl = signal[<span class="st">"price"</span>] - signal[<span class="st">"atr"</span>] * <span class="nm">1.5</span> <span class="kw">if</span> direction == <span class="st">"LONG"</span> \
+         <span class="kw">else</span> signal[<span class="st">"price"</span>] + signal[<span class="st">"atr"</span>] * <span class="nm">1.5</span>
+
+    embed = {
+        <span class="st">"title"</span>: <span class="fn">f</span><span class="st">"{emoji} {direction} – {signal['symbol']}"</span>,
+        <span class="st">"color"</span>: color,
+        <span class="st">"description"</span>: <span class="st">"\n"</span>.join(<span class="fn">f</span><span class="st">"• {r}"</span> <span class="kw">for</span> r <span class="kw">in</span> signal[<span class="st">"reasons"</span>]),
+        <span class="st">"fields"</span>: [
+            {<span class="st">"name"</span>: <span class="st">"💰 Preis"</span>,       <span class="st">"value"</span>: <span class="fn">f</span><span class="st">"`{signal['price']:.4f}`"</span>,  <span class="st">"inline"</span>: <span class="kw">True</span>},
+            {<span class="st">"name"</span>: <span class="st">"📊 RSI"</span>,         <span class="st">"value"</span>: <span class="fn">f</span><span class="st">"`{signal['rsi']:.1f}`"</span>,    <span class="st">"inline"</span>: <span class="kw">True</span>},
+            {<span class="st">"name"</span>: <span class="st">"⭐ Score"</span>,       <span class="st">"value"</span>: <span class="fn">f</span><span class="st">"`{signal['score']}`"</span>,      <span class="st">"inline"</span>: <span class="kw">True</span>},
+            {<span class="st">"name"</span>: <span class="st">"🎯 Take Profit"</span>, <span class="st">"value"</span>: <span class="fn">f</span><span class="st">"`{tp:.4f}`"</span>,              <span class="st">"inline"</span>: <span class="kw">True</span>},
+            {<span class="st">"name"</span>: <span class="st">"🛑 Stop Loss"</span>,   <span class="st">"value"</span>: <span class="fn">f</span><span class="st">"`{sl:.4f}`"</span>,              <span class="st">"inline"</span>: <span class="kw">True</span>},
+        ],
+        <span class="st">"footer"</span>: {<span class="st">"text"</span>: <span class="fn">f</span><span class="st">"Scanner • {datetime.utcnow().strftime('%d.%m.%Y %H:%M UTC')}"</span>},
+    }
+    requests.post(DISCORD_WEBHOOK_URL, json={<span class="st">"embeds"</span>: [embed]}, timeout=<span class="nm">10</span>)
+
+<span class="cm"># ============================================================
+#  DATEN HOLEN
+# ============================================================</span>
+
+<span class="kw">def</span> <span class="fn">fetch_ohlcv</span>(exchange, symbol, timeframe, limit=<span class="nm">200</span>):
+    <span class="kw">try</span>:
+        raw = exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+        df  = pd.DataFrame(raw, columns=[<span class="st">"timestamp"</span>,<span class="st">"open"</span>,<span class="st">"high"</span>,<span class="st">"low"</span>,<span class="st">"close"</span>,<span class="st">"volume"</span>])
+        df[<span class="st">"timestamp"</span>] = pd.to_datetime(df[<span class="st">"timestamp"</span>], unit=<span class="st">"ms"</span>)
+        df.set_index(<span class="st">"timestamp"</span>, inplace=<span class="kw">True</span>)
+        <span class="kw">return</span> df
+    <span class="kw">except</span>:
+        <span class="kw">return None</span>
+
+<span class="cm"># ============================================================
+#  HAUPT-SCANNER
+# ============================================================</span>
+
+<span class="kw">def</span> <span class="fn">run_scan</span>(exchange):
+    <span class="fn">print</span>(<span class="fn">f</span><span class="st">"\n🚀 Scan startet | {datetime.now().strftime('%d.%m.%Y %H:%M:%S')}"</span>)
+    signals = []
+    <span class="kw">for</span> symbol <span class="kw">in</span> COINS:
+        df = fetch_ohlcv(exchange, symbol, TIMEFRAME)
+        <span class="kw">if</span> df <span class="kw">is None or</span> <span class="fn">len</span>(df) < <span class="nm">60</span>:
+            <span class="kw">continue</span>
+        signal = analyze(df, symbol)
+        <span class="kw">if</span> signal:
+            <span class="fn">print</span>(<span class="fn">f</span><span class="st">"  ✅ {signal['direction']} {symbol}"</span>)
+            signals.append(signal)
+            send_discord(signal)
+            time.sleep(<span class="nm">0.5</span>)
+        time.sleep(<span class="nm">0.3</span>)
+    <span class="fn">print</span>(<span class="fn">f</span><span class="st">"  Fertig: {len(signals)} Signal(e)"</span>)
+
+<span class="kw">def</span> <span class="fn">main</span>():
+    <span class="fn">print</span>(<span class="st">"TradingView-freier Coin Scanner – Discord Alerts"</span>)
+    <span class="kw">if</span> DISCORD_WEBHOOK_URL == <span class="st">"DEIN_DISCORD_WEBHOOK_URL_HIER"</span>:
+        <span class="fn">print</span>(<span class="st">"❌ Bitte erst DISCORD_WEBHOOK_URL eintragen!"</span>)
+        <span class="kw">return</span>
+    exchange = <span class="fn">getattr</span>(ccxt, EXCHANGE_NAME)({<span class="st">"enableRateLimit"</span>: <span class="kw">True</span>})
+    <span class="kw">while True</span>:
+        <span class="kw">try</span>:
+            run_scan(exchange)
+            time.sleep(SCAN_INTERVAL)
+        <span class="kw">except</span> KeyboardInterrupt:
+            <span class="fn">print</span>(<span class="st">"\nScanner gestoppt."</span>); <span class="kw">break</span>
+        <span class="kw">except</span> Exception <span class="kw">as</span> e:
+            <span class="fn">print</span>(<span class="fn">f</span><span class="st">"Fehler: {e}"</span>); time.sleep(<span class="nm">60</span>)
+
+<span class="kw">if</span> __name__ == <span class="st">"__main__"</span>:
+    <span class="fn">main</span>()
+  </code></pre>
+</div>
+
+<script>
+function copyCode() {
+  const code = `#!/usr/bin/env python3
+"""
+TradingView-unabhängiger Coin-Scanner mit Discord-Alerts
+"""
+
+import ccxt
+import pandas as pd
+import numpy as np
+import requests
+import time
+from datetime import datetime
+
+DISCORD_WEBHOOK_URL = "DEIN_DISCORD_WEBHOOK_URL_HIER"
+EXCHANGE_NAME = "binance"
+COINS = [
+    "BTC/USDT","ETH/USDT","BNB/USDT","SOL/USDT","XRP/USDT",
+    "ADA/USDT","DOGE/USDT","AVAX/USDT","DOT/USDT","MATIC/USDT",
+    "LINK/USDT","LTC/USDT","UNI/USDT","ATOM/USDT","FIL/USDT",
+    "APT/USDT","ARB/USDT","OP/USDT","INJ/USDT","SUI/USDT",
+]
+TIMEFRAME=      "1h"
+SCAN_INTERVAL=  300
+RSI_PERIOD=     14
+RSI_OVERSOLD=   30
+RSI_OVERBOUGHT= 70
+EMA_FAST=9; EMA_SLOW=21; EMA_TREND=50
+MACD_FAST=12; MACD_SLOW=26; MACD_SIGNAL=9
+BB_PERIOD=20; BB_STD=2.0
+
+def rsi(series, period=14):
+    delta=series.diff(); gain=delta.clip(lower=0).rolling(period).mean()
+    loss=(-delta.clip(upper=0)).rolling(period).mean()
+    return 100-(100/(1+gain/loss.replace(0,np.nan)))
+
+def ema(s,p): return s.ewm(span=p,adjust=False).mean()
+
+def macd(s,fast=12,slow=26,signal=9):
+    ml=ema(s,fast)-ema(s,slow); sl=ema(ml,signal); return ml,sl,ml-sl
+
+def bollinger_bands(s,p=20,m=2.0):
+    mid=s.rolling(p).mean(); std=s.rolling(p).std()
+    return mid+m*std, mid, mid-m*std
+
+def atr(h,l,c,p=14):
+    tr=pd.concat([h-l,(h-c.shift()).abs(),(l-c.shift()).abs()],axis=1).max(axis=1)
+    return tr.rolling(p).mean()
+
+def analyze(df, symbol):
+    close=df["close"]; high=df["high"]; low=df["low"]
+    rsi_v=rsi(close,RSI_PERIOD); ef=ema(close,EMA_FAST); es=ema(close,EMA_SLOW)
+    et=ema(close,EMA_TREND); ml,sl,hist=macd(close,MACD_FAST,MACD_SLOW,MACD_SIGNAL)
+    bbu,_,bbl=bollinger_bands(close,BB_PERIOD,BB_STD); at=atr(high,low,close)
+    r,r1=rsi_v.iloc[-1],rsi_v.iloc[-2]
+    ef_c,es_c,ef1,es1=ef.iloc[-1],es.iloc[-1],ef.iloc[-2],es.iloc[-2]
+    ml_c,ml1,sl_c,sl1=ml.iloc[-1],ml.iloc[-2],sl.iloc[-1],sl.iloc[-2]
+    price=close.iloc[-1]; a=at.iloc[-1]
+    rl,rs,sl_r,ss=[],[],0,0
+    if r<RSI_OVERSOLD: rl.append(f"RSI Oversold({r:.1f})"); sl_r+=2
+    if r>RSI_OVERBOUGHT: rs.append(f"RSI Overbought({r:.1f})"); ss+=2
+    if r1<RSI_OVERSOLD and r>=RSI_OVERSOLD: rl.append("RSI Cross Oversold"); sl_r+=3
+    if r1>RSI_OVERBOUGHT and r<=RSI_OVERBOUGHT: rs.append("RSI Cross Overbought"); ss+=3
+    if ef_c>es_c and price>et.iloc[-1]: rl.append("EMA Bullish"); sl_r+=2
+    if ef_c<es_c and price<et.iloc[-1]: rs.append("EMA Bearish"); ss+=2
+    if ef1<=es1 and ef_c>es_c: rl.append("Golden Cross!"); sl_r+=4
+    if ef1>=es1 and ef_c<es_c: rs.append("Death Cross!"); ss+=4
+    if ml1<=sl1 and ml_c>sl_c: rl.append("MACD Bull Cross"); sl_r+=3
+    if ml1>=sl1 and ml_c<sl_c: rs.append("MACD Bear Cross"); ss+=3
+    if price<=bbl.iloc[-1]: rl.append("Preis am unteren BB"); sl_r+=2
+    if price>=bbu.iloc[-1]: rs.append("Preis am oberen BB"); ss+=2
+    MIN=5
+    if sl_r>=MIN and sl_r>ss: return {"symbol":symbol,"direction":"LONG","price":price,"rsi":r,"score":sl_r,"reasons":rl,"atr":a}
+    if ss>=MIN and ss>sl_r: return {"symbol":symbol,"direction":"SHORT","price":price,"rsi":r,"score":ss,"reasons":rs,"atr":a}
+    return None
+
+def send_discord(signal):
+    d=signal["direction"]; e="🟢" if d=="LONG" else "🔴"; c=0x00FF88 if d=="LONG" else 0xFF4444
+    tp=signal["price"]+signal["atr"]*2 if d=="LONG" else signal["price"]-signal["atr"]*2
+    sl=signal["price"]-signal["atr"]*1.5 if d=="LONG" else signal["price"]+signal["atr"]*1.5
+    embed={"title":f"{e} {d} – {signal['symbol']}","color":c,
+           "description":"\\n".join(f"• {r}" for r in signal["reasons"]),
+           "fields":[{"name":"💰 Preis","value":f'\`{signal["price"]:.4f}\`',"inline":True},
+                     {"name":"📊 RSI","value":f'\`{signal["rsi"]:.1f}\`',"inline":True},
+                     {"name":"⭐ Score","value":f'\`{signal["score"]}\`',"inline":True},
+                     {"name":"🎯 TP","value":f'\`{tp:.4f}\`',"inline":True},
+                     {"name":"🛑 SL","value":f'\`{sl:.4f}\`',"inline":True}],
+           "footer":{"text":f"Scanner • {__import__('datetime').datetime.utcnow().strftime('%d.%m.%Y %H:%M UTC')}"}}
+    requests.post(DISCORD_WEBHOOK_URL, json={"embeds":[embed]}, timeout=10)
+
+def fetch_ohlcv(exchange, symbol, timeframe, limit=200):
+    try:
+        raw=exchange.fetch_ohlcv(symbol,timeframe,limit=limit)
+        df=pd.DataFrame(raw,columns=["timestamp","open","high","low","close","volume"])
+        df["timestamp"]=pd.to_datetime(df["timestamp"],unit="ms")
+        df.set_index("timestamp",inplace=True); return df
+    except: return None
+
+def run_scan(exchange):
+    print(f"\\n🚀 Scan | {__import__('datetime').datetime.now().strftime('%d.%m.%Y %H:%M:%S')}")
+    signals=[]
+    for symbol in COINS:
+        df=fetch_ohlcv(exchange,symbol,TIMEFRAME)
+        if df is None or len(df)<60: continue
+        signal=analyze(df,symbol)
+        if signal:
+            print(f"  ✅ {signal['direction']} {symbol}"); signals.append(signal)
+            send_discord(signal); time.sleep(0.5)
+        time.sleep(0.3)
+    print(f"  Fertig: {len(signals)} Signal(e)")
+
+def main():
+    print("TradingView-freier Coin Scanner")
+    if DISCORD_WEBHOOK_URL=="DEIN_DISCORD_WEBHOOK_URL_HIER":
+        print("❌ Bitte DISCORD_WEBHOOK_URL eintragen!"); return
+    exchange=getattr(ccxt,EXCHANGE_NAME)({"enableRateLimit":True})
+    while True:
+        try: run_scan(exchange); time.sleep(SCAN_INTERVAL)
+        except KeyboardInterrupt: print("\\nScanner gestoppt."); break
+        except Exception as e: print(f"Fehler: {e}"); time.sleep(60)
+
+if __name__=="__main__": main()`;
+  navigator.clipboard.writeText(code).then(() => {
+    const btn = document.querySelector('.copy-btn');
+    btn.textContent = '✅ Kopiert!';
+    setTimeout(() => btn.textContent = '📋 Kopieren', 2000);
+  });
+}
+</script>
+
+</body>
+</html>
