@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """
-NEXUS PRO – Lokaler Signal-Scanner
-Ersatz für TradingView Premium Alerts.
-Schickt Signale direkt an deine Nexus-App UND an Discord.
+NEXUS QUANTUM AI PRO – Python Scanner
+Faithful port of "Algorithmic Confluence Engine" (Pine Script v5 by Oezkan1983)
+
+Signal Logic:
+  Engine Channel (EMA+StdDev) state change → raw signal
+  + MTF Confluence (7 timeframes)
+  + AI Score: DNA Pattern + Monte Carlo + Neural + Wyckoff + OFI + Resonance
+
+Sends to: Nexus App webhook + Discord + Telegram
 """
 
 import ccxt
@@ -14,23 +20,16 @@ import json
 from datetime import datetime
 
 # ============================================================
-#  KONFIGURATION – hier anpassen!
+#  KONFIGURATION
 # ============================================================
 
-# Deine Nexus-App URL (PythonAnywhere)
-NEXUS_APP_URL = "https://oezkanmutluer.pythonanywhere.com/webhook"
-
-# Discord Webhook (direkt, falls App down ist)
-DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/1492909631981486130/UAprTT0P5jRHmmcRWZfKAR8a3dmaFUOK42pA3pNMvI8ot3JeGLmanfj073Z28wVa02FN"
-
-# Telegram (aus deiner App)
+NEXUS_APP_URL    = "https://oezkanmutluer.pythonanywhere.com/webhook"
+DISCORD_WEBHOOK  = "https://discord.com/api/webhooks/1492909631981486130/UAprTT0P5jRHmmcRWZfKAR8a3dmaFUOK42pA3pNMvI8ot3JeGLmanfj073Z28wVa02FN"
 TELEGRAM_TOKEN   = "8675268678:AAEuIStoS09yO1YhwpYLSs1fETyWso-gYWg"
 TELEGRAM_CHAT_ID = "8470970105"
 
-# Exchange
 EXCHANGE_NAME = "binance"
 
-# Coins zum Scannen
 COINS = [
     "BTC/USDT", "ETH/USDT", "BNB/USDT", "SOL/USDT", "XRP/USDT",
     "ADA/USDT", "DOGE/USDT", "AVAX/USDT", "DOT/USDT", "MATIC/USDT",
@@ -40,474 +39,684 @@ COINS = [
     "RENDER/USDT", "TIA/USDT", "SEI/USDT", "PENDLE/USDT", "ENA/USDT",
 ]
 
-TIMEFRAME     = "1h"    # Haupt-Zeitrahmen: 15m, 30m, 1h, 4h
-TF_TREND      = "4h"    # Trend-Bestätigung (höherer Zeitrahmen)
-SCAN_INTERVAL = 300     # Sekunden zwischen Scans (300 = 5 Min)
-HEBEL         = "10"    # Standard-Hebel für Signale
+# ── Engine Parameters (Pine Script defaults) ──────────────────────────────────
+NEON_LEN  = 14    # Base Sensitivity
+NEON_MULT = 2.0   # Channel Width
 
-RSI_PERIOD    = 14
-RSI_OVERSOLD  = 35
-RSI_OVERBOUGHT = 65
+# ── TP/SL (Pine Script defaults: Percentage mode) ─────────────────────────────
+TP1_PCT     = 1.0   # %
+TP2_PCT     = 2.0   # %
+TP3_PCT     = 3.0   # %
+ATR_SL_MULT = 1.5   # Adaptive ATR Stop multiplier
+HEBEL       = "10"  # Leverage for display
 
-EMA_FAST  = 9
-EMA_SLOW  = 21
-EMA_TREND = 50
+# ── Scanner settings ──────────────────────────────────────────────────────────
+MAIN_TF       = "1h"   # Primary timeframe
+SCAN_INTERVAL = 300    # Seconds between full scans
 
-MACD_FAST   = 12
-MACD_SLOW   = 26
-MACD_SIGNAL = 9
+# MTF timeframes (matching Pine Script's 8 TFs)
+MTF_FRAMES = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"]
 
-BB_PERIOD = 20
-BB_STD    = 2.0
+# Minimum signal quality score to send (0-100)
+MIN_SCORE = 35
 
-MIN_SCORE = 55   # Mindest-Score für ein Signal (0-100)
+# Track last signal direction per coin (avoid duplicate signals)
+last_signal_dir: dict[str, str] = {}
 
 # ============================================================
-#  INDIKATOR-FUNKTIONEN
+#  CORE INDICATOR FUNCTIONS (Faithful Pine Script port)
 # ============================================================
 
-def calc_rsi(series: pd.Series, period: int = 14) -> pd.Series:
-    delta = series.diff()
-    gain  = delta.clip(lower=0).rolling(period).mean()
-    loss  = (-delta.clip(upper=0)).rolling(period).mean()
-    rs    = gain / loss.replace(0, np.nan)
+def hlcc4(df: pd.DataFrame) -> pd.Series:
+    return (df['high'] + df['low'] + df['close'] + df['close']) / 4
+
+def ema(series: pd.Series, length: int) -> pd.Series:
+    return series.ewm(span=length, adjust=False).mean()
+
+def stdev(series: pd.Series, length: int) -> pd.Series:
+    # Pine Script ta.stdev uses population std (biased=true by default)
+    return series.rolling(length).std(ddof=0)
+
+def rsi(series: pd.Series, period: int = 14) -> pd.Series:
+    d    = series.diff()
+    gain = d.clip(lower=0).rolling(period).mean()
+    loss = (-d.clip(upper=0)).rolling(period).mean()
+    rs   = gain / loss.replace(0, np.nan)
     return 100 - (100 / (1 + rs))
 
-def calc_ema(series: pd.Series, period: int) -> pd.Series:
-    return series.ewm(span=period, adjust=False).mean()
-
-def calc_macd(series: pd.Series, fast=12, slow=26, signal=9):
-    ml = calc_ema(series, fast) - calc_ema(series, slow)
-    sl = calc_ema(ml, signal)
-    return ml, sl, ml - sl
-
-def calc_bb(series: pd.Series, period=20, mult=2.0):
-    mid = series.rolling(period).mean()
-    std = series.rolling(period).std()
-    return mid + mult * std, mid, mid - mult * std
-
-def calc_atr(high: pd.Series, low: pd.Series, close: pd.Series, period=14) -> pd.Series:
+def atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
     tr = pd.concat([
-        high - low,
-        (high - close.shift()).abs(),
-        (low  - close.shift()).abs(),
+        df['high'] - df['low'],
+        (df['high'] - df['close'].shift()).abs(),
+        (df['low']  - df['close'].shift()).abs(),
     ], axis=1).max(axis=1)
     return tr.rolling(period).mean()
 
-def calc_stoch_rsi(series: pd.Series, rsi_period=14, stoch_period=14):
-    rsi = calc_rsi(series, rsi_period)
-    min_rsi = rsi.rolling(stoch_period).min()
-    max_rsi = rsi.rolling(stoch_period).max()
-    stoch = (rsi - min_rsi) / (max_rsi - min_rsi).replace(0, np.nan) * 100
-    k = stoch.rolling(3).mean()
-    d = k.rolling(3).mean()
-    return k, d
+def engine_channel(df: pd.DataFrame, length=14, mult=2.0):
+    """EMA+StdDev channel — core of the Pine Script indicator"""
+    src   = hlcc4(df)
+    basis = ema(src, length)
+    dev   = stdev(src, length) * mult
+    return basis + dev, basis, basis - dev  # upper, basis, lower
 
-# ============================================================
-#  SIGNAL-ANALYSE
-# ============================================================
-
-def analyze(df: pd.DataFrame, df_trend: pd.DataFrame, symbol: str) -> dict | None:
-    close = df["close"]
-    high  = df["high"]
-    low   = df["low"]
-
-    rsi_val              = calc_rsi(close, RSI_PERIOD)
-    ema_f                = calc_ema(close, EMA_FAST)
-    ema_s                = calc_ema(close, EMA_SLOW)
-    ema_t                = calc_ema(close, EMA_TREND)
-    macd_l, macd_s, hist = calc_macd(close, MACD_FAST, MACD_SLOW, MACD_SIGNAL)
-    bbu, _, bbl          = calc_bb(close, BB_PERIOD, BB_STD)
-    atr_val              = calc_atr(high, low, close)
-    stoch_k, stoch_d     = calc_stoch_rsi(close)
-
-    # Trend-Zeitrahmen (4h)
-    trend_dir = 0
-    if df_trend is not None and len(df_trend) >= 50:
-        t_ema_f = calc_ema(df_trend["close"], EMA_FAST).iloc[-1]
-        t_ema_s = calc_ema(df_trend["close"], EMA_SLOW).iloc[-1]
-        trend_dir = 1 if t_ema_f > t_ema_s else -1
-
-    # Letzte Werte
-    r     = rsi_val.iloc[-1]
-    r_prev= rsi_val.iloc[-2]
-    ef    = ema_f.iloc[-1]; ef_p = ema_f.iloc[-2]
-    es    = ema_s.iloc[-1]; es_p = ema_s.iloc[-2]
-    et    = ema_t.iloc[-1]
-    ml    = macd_l.iloc[-1]; ml_p = macd_l.iloc[-2]
-    ms    = macd_s.iloc[-1]; ms_p = macd_s.iloc[-2]
-    hi    = hist.iloc[-1];   hi_p = hist.iloc[-2]
-    bbu_v = bbu.iloc[-1]
-    bbl_v = bbl.iloc[-1]
-    price = close.iloc[-1]
-    a     = atr_val.iloc[-1]
-    sk    = stoch_k.iloc[-1]; sk_p = stoch_k.iloc[-2]
-    sd    = stoch_d.iloc[-1]
-
-    reasons_long  = []
-    reasons_short = []
-    score_long    = 0
-    score_short   = 0
-
-    # ── RSI ──────────────────────────────────────────────────
-    if r < RSI_OVERSOLD:
-        reasons_long.append(f"RSI Oversold ({r:.1f})"); score_long += 15
-    if r > RSI_OVERBOUGHT:
-        reasons_short.append(f"RSI Overbought ({r:.1f})"); score_short += 15
-
-    # RSI Crossover (Momentum-Umkehr)
-    if r_prev < RSI_OVERSOLD and r >= RSI_OVERSOLD:
-        reasons_long.append(f"RSI Exit Oversold ({r:.1f})"); score_long += 20
-    if r_prev > RSI_OVERBOUGHT and r <= RSI_OVERBOUGHT:
-        reasons_short.append(f"RSI Exit Overbought ({r:.1f})"); score_short += 20
-
-    # ── EMA ──────────────────────────────────────────────────
-    if ef > es and price > et:
-        reasons_long.append("EMA Stack Bullish"); score_long += 10
-    if ef < es and price < et:
-        reasons_short.append("EMA Stack Bearish"); score_short += 10
-
-    # Golden/Death Cross
-    if ef_p <= es_p and ef > es:
-        reasons_long.append(f"EMA {EMA_FAST}/{EMA_SLOW} Golden Cross"); score_long += 20
-    if ef_p >= es_p and ef < es:
-        reasons_short.append(f"EMA {EMA_FAST}/{EMA_SLOW} Death Cross"); score_short += 20
-
-    # ── MACD ─────────────────────────────────────────────────
-    if ml_p <= ms_p and ml > ms:
-        reasons_long.append("MACD Bull Cross"); score_long += 15
-    if ml_p >= ms_p and ml < ms:
-        reasons_short.append("MACD Bear Cross"); score_short += 15
-
-    if hi > 0 and hi_p <= 0:
-        reasons_long.append("MACD Hist Turn +"); score_long += 10
-    if hi < 0 and hi_p >= 0:
-        reasons_short.append("MACD Hist Turn -"); score_short += 10
-
-    # ── Stochastic RSI ───────────────────────────────────────
-    if sk_p < sd and sk >= sd and sk < 25:
-        reasons_long.append(f"StochRSI Bull Cross ({sk:.0f})"); score_long += 15
-    if sk_p > sd and sk <= sd and sk > 75:
-        reasons_short.append(f"StochRSI Bear Cross ({sk:.0f})"); score_short += 15
-
-    # ── Bollinger Bands ───────────────────────────────────────
-    if price <= bbl_v:
-        reasons_long.append("Price at Lower BB"); score_long += 10
-    if price >= bbu_v:
-        reasons_short.append("Price at Upper BB"); score_short += 10
-
-    # ── Trend-Filter (4h) ─────────────────────────────────────
-    if trend_dir == 1:
-        score_long  += 10
-    elif trend_dir == -1:
-        score_short += 10
-
-    # ── Normalisierung auf 0-100 ──────────────────────────────
-    score_long  = min(int(score_long),  100)
-    score_short = min(int(score_short), 100)
-
-    # Health-Score (wie stabil ist der Trend)
-    health = min(int((abs(ef - es) / price) * 1000 * 10 + 50), 100)
-
-    # Win-Probability (Mentor-Score)
-    mentor = min(int(score_long if score_long > score_short else score_short), 95)
-
-    if score_long >= MIN_SCORE and score_long > score_short:
-        sl_price = price - a * 2
-        tp1 = price + a * 1.5
-        tp2 = price + a * 3.0
-        tp3 = price + a * 5.0
-        return {
-            "symbol":    symbol,
-            "direction": "LONG",
-            "price":     price,
-            "sl":        sl_price,
-            "tp1":       tp1,
-            "tp2":       tp2,
-            "tp3":       tp3,
-            "rsi":       r,
-            "score":     score_long,
-            "health":    health,
-            "mentor":    mentor,
-            "atr":       a,
-            "reasons":   reasons_long,
-        }
-
-    if score_short >= MIN_SCORE and score_short > score_long:
-        sl_price = price + a * 2
-        tp1 = price - a * 1.5
-        tp2 = price - a * 3.0
-        tp3 = price - a * 5.0
-        return {
-            "symbol":    symbol,
-            "direction": "SHORT",
-            "price":     price,
-            "sl":        sl_price,
-            "tp1":       tp1,
-            "tp2":       tp2,
-            "tp3":       tp3,
-            "rsi":       r,
-            "score":     score_short,
-            "health":    health,
-            "mentor":    mentor,
-            "atr":       a,
-            "reasons":   reasons_short,
-        }
-
-    return None
-
-
-# ============================================================
-#  SENDEN – Nexus App Webhook (gleich wie TradingView)
-# ============================================================
-
-def send_to_nexus_app(signal: dict):
+def calc_t_s(df: pd.DataFrame, length=14, mult=2.0):
     """
-    Schickt das Signal an deine PythonAnywhere-App.
-    Format ist exakt wie dein Pine Script es sendet.
+    State machine from Pine Script Section 4 (Master Engine).
+    t_s = 1  when high > upper AND close > basis
+    t_s = -1 when low  < lower AND close < basis
+    Otherwise keeps previous value (Pine: var int t_s = 0)
     """
-    coin = signal["symbol"].replace("/USDT", "")
+    upper, basis, lower = engine_channel(df, length, mult)
+    states = []
+    current = 0
+    for i in range(len(df)):
+        u = upper.iloc[i]; lo = lower.iloc[i]; b = basis.iloc[i]
+        h = df['high'].iloc[i]; l = df['low'].iloc[i]; c = df['close'].iloc[i]
+        if pd.isna(u):
+            states.append(current); continue
+        if h > u and c > b:
+            current = 1
+        elif l < lo and c < b:
+            current = -1
+        states.append(current)
+    ts = pd.Series(states, index=df.index)
+    return ts, upper, basis, lower
 
-    def fmt(val): return f"{val:.6f}".rstrip('0').rstrip('.')
+def calc_f_pow(df, upper, lower) -> pd.Series:
+    """Position of close within channel (0-100%) = Power"""
+    rng = (upper - lower).replace(0, np.nan)
+    return ((df['close'] - lower) / rng * 100).clip(0, 100)
 
+def calc_rvol(df: pd.DataFrame, period: int = 20) -> float:
+    vol_sma = df['volume'].rolling(period).mean()
+    vol_ema = vol_sma.ewm(span=5, adjust=False).mean()
+    rvol    = df['volume'] / vol_ema.replace(0, np.nan)
+    return float(rvol.iloc[-1])
+
+def calc_ofi(df: pd.DataFrame):
+    """Order Flow Imbalance (Pine Script Section 4)"""
+    rng = (df['high'] - df['low']).replace(0, np.nan)
+    buy_press  = (df['close'] - df['low'])  / rng * df['volume']
+    sell_press = (df['high'] - df['close']) / rng * df['volume']
+    delta      = buy_press - sell_press
+    sma20      = delta.rolling(20).mean()
+    std20      = delta.rolling(20).std()
+    zscore     = (delta - sma20) / std20.replace(0, np.nan)
+    strength   = (50 + zscore * 15).clip(0, 100)
+    return float(zscore.iloc[-1]) if not np.isnan(zscore.iloc[-1]) else 0.0, \
+           float(strength.iloc[-1]) if not np.isnan(strength.iloc[-1]) else 50.0
+
+def calc_cvd(df: pd.DataFrame):
+    """Cumulative Volume Delta divergence"""
+    rng     = (df['high'] - df['low']).replace(0, np.nan)
+    buy_vol = df['volume'] * (df['close'] - df['low']) / rng
+    cvd     = (buy_vol - (df['volume'] - buy_vol)).cumsum()
+    bull_div = (df['close'] < df['close'].shift(5)) & (cvd > cvd.shift(5))
+    bear_div = (df['close'] > df['close'].shift(5)) & (cvd < cvd.shift(5))
+    return bool(bull_div.iloc[-1]), bool(bear_div.iloc[-1])
+
+def calc_kalman(series: pd.Series, pn=0.05, mn=0.5) -> float:
+    """Kalman Filter estimate (Pine Script Section 4)"""
+    kf_est = float(series.iloc[0]); kf_err = 1.0
+    for val in series:
+        k      = (kf_err + pn) / ((kf_err + pn) + mn)
+        kf_est = kf_est + k * (val - kf_est)
+        kf_err = (1 - k) * (kf_err + pn)
+    return kf_est
+
+def calc_hurst(series: pd.Series, period: int = 20) -> float:
+    """Simplified Hurst exponent (Pine Script: hurst_exp)"""
+    vals = series.dropna().values[-period:]
+    if len(vals) < period:
+        return 0.5
+    rng  = float(np.max(vals) - np.min(vals))
+    std  = float(np.std(vals))
+    if std == 0 or rng == 0:
+        return 0.5
+    h = np.log(rng / std) / np.log(period)
+    return float(np.clip(h, 0.1, 0.9))
+
+def calc_entropy(df: pd.DataFrame, period: int = 10) -> float:
+    """Market Entropy (Pine Script Section 4)"""
+    high_max = df['high'].rolling(period).max().iloc[-1]
+    low_min  = df['low'].rolling(period).min().iloc[-1]
+    rng      = high_max - low_min
+    avg_move = df['close'].diff().abs().rolling(period).mean().iloc[-1]
+    if rng == 0:
+        return 50.0
+    return float(min(100, (avg_move / rng) * 100))
+
+def calc_vortex(df: pd.DataFrame, period: int = 14):
+    """Vortex indicator (Pine Script Section 4)"""
+    vm_plus  = (df['high'] - df['low'].shift()).abs().rolling(period).sum()
+    vm_minus = (df['low']  - df['high'].shift()).abs().rolling(period).sum()
+    tr_sum   = (atr(df, 1) * period).replace(0, np.nan)
+    vp = vm_plus  / tr_sum
+    vm = vm_minus / tr_sum
+    vp_last = float(vp.iloc[-1]) if not np.isnan(vp.iloc[-1]) else 0
+    vm_last = float(vm.iloc[-1]) if not np.isnan(vm.iloc[-1]) else 0
+    vortex_bull = vp_last > vm_last and vp_last > 1.0
+    vortex_bear = vm_last > vp_last and vm_last > 1.0
+    return vortex_bull, vortex_bear
+
+def calc_resonance(close: pd.Series):
+    """Resonance Detector — SMA 8/21/55 alignment"""
+    s8  = close.rolling(8).mean().iloc[-1]
+    s21 = close.rolling(21).mean().iloc[-1]
+    s55 = close.rolling(55).mean().iloc[-1]
+    if any(pd.isna([s8, s21, s55])):
+        return False, False, 0.0
+    res_bull = s8 > s21 > s55
+    res_bear = s8 < s21 < s55
+    atr_ref  = close.diff().abs().rolling(14).mean().iloc[-1]
+    if res_bull:
+        strength = (s8 - s55) / max(atr_ref, 0.001) * 5
+    elif res_bear:
+        strength = (s55 - s8) / max(atr_ref, 0.001) * 5
+    else:
+        strength = 0.0
+    return res_bull, res_bear, float(np.clip(strength, 0, 20))
+
+def calc_institutional(df: pd.DataFrame, period: int = 20):
+    """Diamond Buyer/Seller detection (Pine Script Section 4)"""
+    vol_sma    = df['volume'].rolling(period).mean()
+    body       = (df['close'] - df['open']).abs()
+    body_ratio = body / (df['high'] - df['low']).replace(0, np.nan)
+    db = bool((df['volume'] > vol_sma * 2).iloc[-1] and (df['close'] > df['open']).iloc[-1] and body_ratio.iloc[-1] > 0.7)
+    ds = bool((df['volume'] > vol_sma * 2).iloc[-1] and (df['close'] < df['open']).iloc[-1] and body_ratio.iloc[-1] > 0.7)
+    return db, ds
+
+def calc_wyckoff(df: pd.DataFrame, period: int = 50):
+    """Wyckoff Phase Detector (Pine Script Section 4)"""
+    if len(df) < period:
+        return "UNKNOWN", 0
+    wy_high  = df['high'].rolling(period).max().iloc[-1]
+    wy_low   = df['low'].rolling(period).min().iloc[-1]
+    wy_range = wy_high - wy_low
+    if wy_range == 0:
+        return "CONSOLIDATION ↔️", 0
+    wy_mid   = wy_low + wy_range * 0.5
+    vol_avg  = df['volume'].rolling(period).mean().iloc[-1]
+    vol_now  = df['volume'].rolling(5).mean().iloc[-1]
+    hi_vol   = vol_now > vol_avg * 1.3
+    lo_vol   = vol_now < vol_avg * 0.7
+    price    = df['close'].iloc[-1]
+    in_low   = price < wy_low  + wy_range * 0.25
+    in_high  = price > wy_high - wy_range * 0.25
+    in_mid   = wy_mid - wy_range * 0.15 <= price <= wy_mid + wy_range * 0.15
+    n = min(20, len(df))
+    x = np.arange(n)
+    slope_p = float(np.polyfit(x, df['close'].iloc[-n:].values, 1)[0]) if n >= 4 else 0
+    slope_v = float(np.polyfit(x, df['volume'].iloc[-n:].values, 1)[0]) if n >= 4 else 0
+    p_up = slope_p > 0; p_dn = slope_p < 0; v_up = slope_v > 0
+    low_bar = df['low'].iloc[-1]; high_bar = df['high'].iloc[-1]
+    if   in_low  and hi_vol and not p_dn:              return "A: STOPPING ACTION 🛑", 1
+    elif in_low  and lo_vol and not p_up:              return "B: ACCUMULATION 📦", 1
+    elif in_low  and low_bar < wy_low*1.001 and price > wy_low and hi_vol: return "C: SPRING 🌱", 1
+    elif in_mid  and p_up  and hi_vol:                 return "D: MARKUP 📈", 1
+    elif p_up    and not in_low and not in_high:       return "E: BULL TREND ↗️", 1
+    elif in_high and hi_vol and not p_up:              return "A: DISTRIBUTION TOP 🔴", -1
+    elif in_high and lo_vol:                           return "B: DISTRIBUTION 📤", -1
+    elif in_high and high_bar > wy_high*0.999 and price < wy_high and hi_vol: return "C: UPTHRUST ⬆️🚫", -1
+    elif in_mid  and p_dn  and hi_vol:                 return "D: MARKDOWN 📉", -1
+    elif p_dn    and not in_low and not in_high:       return "E: BEAR TREND ↘️", -1
+    else:                                              return "CONSOLIDATION ↔️", 0
+
+def calc_dna(close: pd.Series, atr_val: float) -> float:
+    """DNA Pattern Composite (Pine Script Section 4)"""
+    if len(close) < 32:
+        return 50.0
+    a = max(atr_val, 0.001)
+    d1 = abs((close.iloc[-1] - close.iloc[-6])  - (close.iloc[-11] - close.iloc[-16])) / a * 20
+    d2 = abs((close.iloc[-1] - close.iloc[-11]) - (close.iloc[-21] - close.iloc[-31])) / a * 15
+    d3 = abs((close.iloc[-1] - close.iloc[-4])  - (close.iloc[-7]  - close.iloc[-10])) / a * 25
+    dna1 = 100 - min(100, d1)
+    dna2 = 100 - min(100, d2)
+    dna3 = 100 - min(100, d3)
+    return dna1 * 0.5 + dna2 * 0.3 + dna3 * 0.2
+
+def calc_monte_carlo(close: pd.Series, period: int = 20) -> float:
+    """Monte Carlo probability estimate (Pine Script Section 4)"""
+    drift = close.diff().rolling(period).mean().iloc[-1]
+    vola  = close.rolling(period).std().iloc[-1]
+    if pd.isna(vola) or vola == 0:
+        return 50.0
+    mc = 50 + (drift / vola) * 20
+    return float(np.clip(mc, 1, 99))
+
+def calc_neural(df: pd.DataFrame) -> float:
+    """
+    Simplified LSTM-like neural score (Pine Script Section 4).
+    Returns 0-1 where >0.5 = bullish.
+    """
+    close = df['close']
+    x_rsi = float(rsi(close).iloc[-1]) / 100
+    if np.isnan(x_rsi):
+        x_rsi = 0.5
+    atr_v = atr(df).iloc[-1]
+    x_mom = float(np.clip(close.diff().iloc[-1] / max(atr_v, 0.001) * 0.2, -1, 1))
+    inp   = np.clip(x_rsi * 0.4 + 0.5 * 0.4 + x_mom * 0.2, -20, 20)
+    return float(1 / (1 + np.exp(-inp)))  # sigmoid
+
+def mtf_direction(df_tf: pd.DataFrame | None, length=14, mult=2.0):
+    """Get engine state for a single timeframe (for MTF confluence)"""
+    if df_tf is None or len(df_tf) < length + 5:
+        return 0, 50.0
+    ts, upper, basis, lower = calc_t_s(df_tf, length, mult)
+    pw = calc_f_pow(df_tf, upper, lower)
+    return int(ts.iloc[-1]), float(pw.iloc[-1])
+
+# ============================================================
+#  SIGNAL ANALYSIS (matches Pine Script signal generation)
+# ============================================================
+
+def analyze(df: pd.DataFrame, mtf_data: dict, symbol: str) -> dict | None:
+    if len(df) < 60:
+        return None
+
+    close = df['close']; high = df['high']; low = df['low']
+
+    # ── Engine Channel + State Machine ───────────────────────
+    ts_series, eng_upper, eng_basis, eng_lower = calc_t_s(df, NEON_LEN, NEON_MULT)
+    f_pow_series = calc_f_pow(df, eng_upper, eng_lower)
+
+    t_now  = int(ts_series.iloc[-1])
+    t_prev = int(ts_series.iloc[-2])
+    f_pow  = float(f_pow_series.iloc[-1])
+
+    # Raw signal: state change (Pine Script: raw_long / raw_short)
+    raw_long  = (t_now == 1  and t_prev != 1)
+    raw_short = (t_now == -1 and t_prev != -1)
+
+    if not raw_long and not raw_short:
+        return None
+
+    direction = "LONG" if raw_long else "SHORT"
+
+    # Avoid same-direction repeat
+    coin = symbol.replace("/USDT", "")
+    if last_signal_dir.get(coin) == direction:
+        return None
+
+    # ── Core indicators ───────────────────────────────────────
+    rsi_series  = rsi(close); rsi_val = float(rsi_series.iloc[-1])
+    atr_series  = atr(df);    atr_val = float(atr_series.iloc[-1])
+    rvol_val    = calc_rvol(df)
+    if np.isnan(rsi_val) or np.isnan(atr_val) or atr_val == 0:
+        return None
+
+    # ── OFI ───────────────────────────────────────────────────
+    ofi_z, ofi_s = calc_ofi(df)
+    ofi_bull = ofi_z > 1.0
+    ofi_bear = ofi_z < -1.0
+
+    # ── DNA + Monte Carlo + Neural ────────────────────────────
+    dna    = calc_dna(close, atr_val)
+    mc     = calc_monte_carlo(close)
+    neural = calc_neural(df)
+
+    # ── Kalman + Entry Quality ────────────────────────────────
+    kf_val  = calc_kalman(close)
+    price   = float(close.iloc[-1])
+    eq      = float(np.clip(100 - (abs(price - kf_val) / max(atr_val, 0.001)) * 50, 0, 100))
+
+    # ── Resonance ─────────────────────────────────────────────
+    res_bull, res_bear, res_str = calc_resonance(close)
+
+    # ── AI Precision (Pine Script formula) ───────────────────
+    ai_prec = float(np.clip(dna*0.25 + mc*0.25 + neural*100*0.30 + res_str*5*0.20, 0, 100))
+    hurst   = calc_hurst(close)
+    if hurst > 0.6:
+        ai_prec = min(100, ai_prec * 1.1)  # trending boost
+    elif hurst < 0.4:
+        ai_prec = max(0, ai_prec * 0.9)    # ranging penalty
+
+    # ── Wyckoff ───────────────────────────────────────────────
+    wy_phase, wy_bias = calc_wyckoff(df)
+
+    # ── Win Probability (Pine Script formula) ─────────────────
+    wp = ai_prec*0.30 + ofi_s*0.20 + eq*0.20 + dna*0.15 + mc*0.15
+    if   wy_bias == 1  and t_now == 1:  wp = min(99, wp * 1.1)
+    elif wy_bias == -1 and t_now == -1: wp = min(99, wp * 1.1)
+    elif wy_bias != 0  and wy_bias != t_now: wp = wp * 0.85
+    wp = float(np.clip(wp, 1, 99))
+
+    # ── Signal Quality Score (Pine Script: signal_quality) ────
+    score = float(np.clip(eq*0.25 + ai_prec*0.35 + dna*0.15 + mc*0.15 + ofi_s*0.10, 0, 100))
+
+    if score < MIN_SCORE:
+        return None
+
+    # ── MTF Confluence ────────────────────────────────────────
+    prem_l = prem_s = total = 0
+    for tf_name, df_tf in mtf_data.items():
+        t, _ = mtf_direction(df_tf, NEON_LEN, NEON_MULT)
+        total += 1
+        if t == 1:  prem_l += 1
+        elif t == -1: prem_s += 1
+
+    mtf_long  = (prem_l / total * 100) if total > 0 else 0
+    mtf_short = (prem_s / total * 100) if total > 0 else 0
+    mtf_conf  = mtf_long if direction == "LONG" else mtf_short
+
+    # ── Institutional + Nuke + Super ─────────────────────────
+    d_buyer, d_seller = calc_institutional(df)
+    nuke  = (ai_prec >= 85 and t_now == 1  and d_buyer)  or \
+            (ai_prec <= 15 and t_now == -1 and d_seller)
+    super_sig = (mtf_long  >= 75 and f_pow <= 40 and t_now == 1) or \
+                (mtf_short >= 75 and f_pow >= 60 and t_now == -1)
+
+    # Tier label (for Discord display)
+    if nuke:                     tier = "NUKE 💥"
+    elif super_sig:              tier = "PREMIUM 💎"
+    elif score >= 75:            tier = "S-TIER ⭐"
+    elif score >= 60:            tier = "A-TIER ✅"
+    elif score >= 45:            tier = "B-TIER ⚠️"
+    else:                        tier = "C-TIER"
+
+    # Additional signals for context
+    vortex_bull, vortex_bear = calc_vortex(df)
+    cvd_bd, cvd_sd           = calc_cvd(df)
+    entropy_val              = calc_entropy(df)
+    is_trending              = hurst > 0.6
+
+    # ── TP/SL Calculation ─────────────────────────────────────
+    # Adaptive ATR SL (Pine Script default: adaptive_sl=true, atr_sl_mult=1.5)
+    # Percentage TPs (Pine Script default: tp1=1%, tp2=2%, tp3=3%)
+    if direction == "LONG":
+        sl_p = price - atr_val * ATR_SL_MULT
+        tp1  = price * (1 + TP1_PCT / 100)
+        tp2  = price * (1 + TP2_PCT / 100)
+        tp3  = price * (1 + TP3_PCT / 100)
+    else:
+        sl_p = price + atr_val * ATR_SL_MULT
+        tp1  = price * (1 - TP1_PCT / 100)
+        tp2  = price * (1 - TP2_PCT / 100)
+        tp3  = price * (1 - TP3_PCT / 100)
+
+    # ── Build reasons list ────────────────────────────────────
+    reasons = [f"Engine Channel → {direction} (t_s state change)"]
+    if nuke:
+        reasons.append(f"💥 NUKE: Neural={ai_prec:.0f}% + {'💎 Inst. Buyer' if d_buyer else '💎 Inst. Seller'}")
+    if super_sig:
+        reasons.append(f"💎 PREMIUM: MTF={mtf_conf:.0f}% alignment")
+    if d_buyer and direction == "LONG":
+        reasons.append("💎 Institutional Buyer (High Volume + Bull Body)")
+    if d_seller and direction == "SHORT":
+        reasons.append("💎 Institutional Seller (High Volume + Bear Body)")
+    if (res_bull and direction == "LONG") or (res_bear and direction == "SHORT"):
+        reasons.append(f"📡 Resonance: SMA 8/21/55 aligned {direction}")
+    if (vortex_bull and direction == "LONG") or (vortex_bear and direction == "SHORT"):
+        reasons.append(f"🌪️ Vortex Impulse: {direction}")
+    if (ofi_bull and direction == "LONG") or (ofi_bear and direction == "SHORT"):
+        reasons.append(f"📊 OFI: Order Flow {direction} (Z={ofi_z:.2f})")
+    if (wy_bias == 1 and direction == "LONG") or (wy_bias == -1 and direction == "SHORT"):
+        reasons.append(f"🏛️ Wyckoff: {wy_phase}")
+    if (cvd_bd and direction == "LONG") or (cvd_sd and direction == "SHORT"):
+        reasons.append("🔄 CVD Divergence confirms signal")
+    if is_trending:
+        reasons.append(f"🌀 Trending market (Hurst={hurst:.2f})")
+    if mtf_conf >= 50:
+        reasons.append(f"⏱️ MTF Confluence: {mtf_conf:.0f}% of TFs agree")
+
+    return {
+        "symbol":    symbol,
+        "direction": direction,
+        "price":     price,
+        "sl":        sl_p,
+        "tp1":       tp1,
+        "tp2":       tp2,
+        "tp3":       tp3,
+        "rsi":       rsi_val,
+        "score":     int(score),
+        "health":    int(min(100, ai_prec)),
+        "mentor":    int(wp),
+        "atr":       atr_val,
+        "tier":      tier,
+        "mtf_conf":  mtf_conf,
+        "wy_phase":  wy_phase,
+        "wy_bias":   wy_bias,
+        "ofi_z":     ofi_z,
+        "neural":    neural * 100,
+        "ai_prec":   ai_prec,
+        "win_prob":  wp,
+        "rvol":      rvol_val,
+        "f_pow":     f_pow,
+        "hurst":     hurst,
+        "entropy":   entropy_val,
+        "nuke":      nuke,
+        "super":     super_sig,
+        "reasons":   reasons,
+    }
+
+# ============================================================
+#  SEND FUNCTIONS
+# ============================================================
+
+def send_nexus_app(sig: dict):
+    """Send to Nexus App webhook — same format as TradingView Pine Script"""
+    coin = sig["symbol"].replace("/USDT", "")
+    def fmt(v): return f"{v:.6f}".rstrip('0').rstrip('.')
     payload = {
-        "ticker":  f"BINANCE:{coin}USDT",
-        "action":  "",
-        "info":    signal["direction"],
-        "preis":   fmt(signal["price"]),
-        "sl":      fmt(signal["sl"]),
-        "tp1":     fmt(signal["tp1"]),
-        "tp2":     fmt(signal["tp2"]),
-        "tp3":     fmt(signal["tp3"]),
-        "score":   str(signal["score"]),
-        "health":  str(signal["health"]),
-        "hebel":   HEBEL,
-        "mentor":  str(signal["mentor"]),
-        "rsi":     str(int(signal["rsi"])),
+        "ticker":   f"BINANCE:{coin}USDT",
+        "action":   "",
+        "info":     sig["direction"],
+        "preis":    fmt(sig["price"]),
+        "sl":       fmt(sig["sl"]),
+        "tp1":      fmt(sig["tp1"]),
+        "tp2":      fmt(sig["tp2"]),
+        "tp3":      fmt(sig["tp3"]),
+        "score":    str(sig["score"]),
+        "health":   str(sig["health"]),
+        "hebel":    HEBEL,
+        "mentor":   str(sig["mentor"]),
+        "rsi":      str(int(sig["rsi"])),
         "rem_time": "",
     }
-
     try:
-        resp = requests.post(NEXUS_APP_URL, json=payload, timeout=10)
-        if resp.status_code == 200:
-            print(f"    ✅ Nexus App: Signal gesendet ({coin} {signal['direction']})")
-        else:
-            print(f"    ⚠️  Nexus App Fehler {resp.status_code}: {resp.text[:100]}")
+        r = requests.post(NEXUS_APP_URL, json=payload, timeout=10)
+        ok = r.status_code == 200
+        print(f"    {'✅' if ok else '⚠️'} Nexus App: {r.status_code}")
     except Exception as e:
-        print(f"    ❌ Nexus App Exception: {e}")
+        print(f"    ❌ Nexus App: {e}")
 
 
-# ============================================================
-#  SENDEN – Discord (Backup / direkt)
-# ============================================================
+def send_discord(sig: dict):
+    """Send rich embed to Discord"""
+    d     = sig["direction"]
+    coin  = sig["symbol"].replace("/USDT", "")
+    emoji = "🟢" if d == "LONG" else "🔴"
+    color = 0x00E676 if d == "LONG" else 0xFF1744
+    icon  = "▲ LONG" if d == "LONG" else "▼ SHORT"
+    reasons_txt = "\n".join(f"• {r}" for r in sig["reasons"])
 
-def send_to_discord(signal: dict):
-    direction = signal["direction"]
-    coin      = signal["symbol"].replace("/USDT", "")
-    emoji     = "🟢" if direction == "LONG" else "🔴"
-    color     = 0x00FF88 if direction == "LONG" else 0xFF3366
-    dir_icon  = "▲" if direction == "LONG" else "▼"
+    def fmt(v): return f"{v:.4f}"
 
-    reasons_text = "\n".join(f"• {r}" for r in signal["reasons"])
-
-    def fmt(val): return f"{val:.4f}"
-
-    tier  = "S" if signal["score"] >= 80 else "A" if signal["score"] >= 65 else "B" if signal["score"] >= 50 else "C"
-    tier_icons = {"S": "⭐", "A": "✅", "B": "⚠️", "C": "❌"}
+    tier_icon = {"NUKE 💥": "💥", "PREMIUM 💎": "💎", "S-TIER ⭐": "⭐",
+                 "A-TIER ✅": "✅", "B-TIER ⚠️": "⚠️"}.get(sig["tier"], "")
 
     embed = {
-        "title":       f"{emoji} {dir_icon} {direction} Signal  –  {coin}/USDT",
+        "title":       f"{emoji} {icon}  –  {coin}/USDT  {tier_icon}",
         "color":       color,
-        "description": f"**{tier_icons[tier]} {tier}-TIER** | Score {signal['score']}/100\n\n{reasons_text}",
+        "description": f"**{sig['tier']}** | Signal Quality: {sig['score']}/100\n\n{reasons_txt}",
         "fields": [
-            {"name": "💰 Entry",       "value": f"`${fmt(signal['price'])}`",  "inline": True},
-            {"name": "🛑 Stop Loss",   "value": f"`${fmt(signal['sl'])}`",     "inline": True},
-            {"name": "📊 RSI",         "value": f"`{signal['rsi']:.1f}`",      "inline": True},
-            {"name": "🎯 TP1 (Scalp)", "value": f"`${fmt(signal['tp1'])}`",    "inline": True},
-            {"name": "🎯 TP2 (Swing)", "value": f"`${fmt(signal['tp2'])}`",    "inline": True},
-            {"name": "🎯 TP3 (Run)",   "value": f"`${fmt(signal['tp3'])}`",    "inline": True},
-            {"name": "💚 Health",      "value": f"`{signal['health']}%`",      "inline": True},
-            {"name": "🤖 Win Prob",    "value": f"`{signal['mentor']}%`",      "inline": True},
-            {"name": "📏 ATR",         "value": f"`{signal['atr']:.4f}`",      "inline": True},
+            {"name": "💰 Entry",         "value": f"`${fmt(sig['price'])}`",           "inline": True},
+            {"name": "🛑 Stop Loss",     "value": f"`${fmt(sig['sl'])}`",              "inline": True},
+            {"name": "📊 RSI",           "value": f"`{sig['rsi']:.1f}`",               "inline": True},
+            {"name": "🎯 TP1 (1%)",      "value": f"`${fmt(sig['tp1'])}`",             "inline": True},
+            {"name": "🎯 TP2 (2%)",      "value": f"`${fmt(sig['tp2'])}`",             "inline": True},
+            {"name": "🎯 TP3 (3%)",      "value": f"`${fmt(sig['tp3'])}`",             "inline": True},
+            {"name": "🤖 Neural AI",     "value": f"`{sig['neural']:.1f}%`",           "inline": True},
+            {"name": "🎯 Win-Prob",      "value": f"`{sig['win_prob']:.1f}%`",         "inline": True},
+            {"name": "⏱️ MTF",           "value": f"`{sig['mtf_conf']:.0f}%`",         "inline": True},
+            {"name": "💚 Health",        "value": f"`{sig['health']}%`",               "inline": True},
+            {"name": "📦 RVOL",          "value": f"`{sig['rvol']:.2f}x`",             "inline": True},
+            {"name": "🏛️ Wyckoff",       "value": f"`{sig['wy_phase'][:20]}`",         "inline": True},
         ],
         "footer": {
-            "text": f"NEXUS Scanner (lokaler Bot)  •  {datetime.now().strftime('%d.%m.%Y %H:%M')} | ACD Matrix v2.4 | @Oezkan1983"
+            "text": f"NEXUS QAI v3 | ACD Matrix | @Oezkan1983 · {datetime.now().strftime('%d.%m.%Y %H:%M')}"
         },
     }
-
-    payload = {"embeds": [embed]}
     try:
-        resp = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=10)
-        if resp.status_code in (200, 204):
-            print(f"    ✅ Discord: gesendet ({coin} {direction})")
-        else:
-            print(f"    ⚠️  Discord Fehler {resp.status_code}")
+        r = requests.post(DISCORD_WEBHOOK, json={"embeds": [embed]}, timeout=10)
+        ok = r.status_code in (200, 204)
+        print(f"    {'✅' if ok else '⚠️'} Discord: {r.status_code}")
     except Exception as e:
-        print(f"    ❌ Discord Exception: {e}")
+        print(f"    ❌ Discord: {e}")
 
 
-# ============================================================
-#  SENDEN – Telegram
-# ============================================================
-
-def send_to_telegram(signal: dict):
-    direction = signal["direction"]
-    coin      = signal["symbol"].replace("/USDT", "")
-    emoji     = "🟢" if direction == "LONG" else "🔴"
-    reasons   = "\n".join(f"• {r}" for r in signal["reasons"])
-
-    def fmt(val): return f"{val:.4f}"
+def send_telegram(sig: dict):
+    """Send Telegram alert"""
+    d     = sig["direction"]
+    coin  = sig["symbol"].replace("/USDT", "")
+    emoji = "🟢" if d == "LONG" else "🔴"
+    def fmt(v): return f"{v:.4f}"
+    reasons_txt = "\n".join(f"• {r}" for r in sig["reasons"])
 
     text = (
-        f"{emoji} <b>NEXUS SIGNAL: {coin} {direction}</b>\n"
+        f"{emoji} <b>NEXUS QAI: {coin} {d}</b> {sig['tier']}\n"
         f"━━━━━━━━━━━━━━━━\n"
-        f"💰 Entry: <code>${fmt(signal['price'])}</code>\n"
-        f"🛡 SL: <code>${fmt(signal['sl'])}</code>\n"
-        f"🎯 TP1: <code>${fmt(signal['tp1'])}</code>\n"
-        f"🎯 TP2: <code>${fmt(signal['tp2'])}</code>\n"
-        f"🎯 TP3: <code>${fmt(signal['tp3'])}</code>\n"
+        f"💰 Entry: <code>${fmt(sig['price'])}</code>\n"
+        f"🛡 SL: <code>${fmt(sig['sl'])}</code>\n"
+        f"🎯 TP1: <code>${fmt(sig['tp1'])}</code>\n"
+        f"🎯 TP2: <code>${fmt(sig['tp2'])}</code>\n"
+        f"🎯 TP3: <code>${fmt(sig['tp3'])}</code>\n"
         f"━━━━━━━━━━━━━━━━\n"
-        f"📊 Score: {signal['score']}/100 | Health: {signal['health']}%\n"
-        f"📈 RSI: {signal['rsi']:.1f} | Win: {signal['mentor']}% | Lev: {HEBEL}x\n"
+        f"📊 Score: {sig['score']}/100 | Health: {sig['health']}%\n"
+        f"🤖 Neural: {sig['neural']:.1f}% | Win-Prob: {sig['win_prob']:.1f}%\n"
+        f"⏱️ MTF: {sig['mtf_conf']:.0f}% | RSI: {sig['rsi']:.1f} | Lev: {HEBEL}x\n"
+        f"🏛️ Wyckoff: {sig['wy_phase']}\n"
         f"━━━━━━━━━━━━━━━━\n"
-        f"{reasons}\n"
+        f"{reasons_txt}\n"
         f"🤖 <i>ACD Matrix v2.4 | @Oezkan1983</i>"
     )
-
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     try:
-        resp = requests.post(url, json={
-            "chat_id": TELEGRAM_CHAT_ID,
-            "text": text,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True
+        r = requests.post(url, json={
+            "chat_id": TELEGRAM_CHAT_ID, "text": text,
+            "parse_mode": "HTML", "disable_web_page_preview": True
         }, timeout=5)
-        if resp.json().get("ok"):
-            print(f"    ✅ Telegram: gesendet ({coin} {direction})")
-        else:
-            print(f"    ⚠️  Telegram Fehler: {resp.json().get('description')}")
+        ok = r.json().get("ok")
+        print(f"    {'✅' if ok else '⚠️'} Telegram")
     except Exception as e:
-        print(f"    ❌ Telegram Exception: {e}")
-
+        print(f"    ❌ Telegram: {e}")
 
 # ============================================================
-#  DATEN HOLEN
+#  DATA FETCHING
 # ============================================================
 
-def fetch_ohlcv(exchange, symbol: str, timeframe: str, limit: int = 200) -> pd.DataFrame | None:
+def fetch(exchange, symbol: str, timeframe: str, limit: int = 200) -> pd.DataFrame | None:
     try:
         raw = exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
-        if not raw or len(raw) < 60:
+        if not raw or len(raw) < 30:
             return None
-        df = pd.DataFrame(raw, columns=["timestamp", "open", "high", "low", "close", "volume"])
+        df = pd.DataFrame(raw, columns=["timestamp","open","high","low","close","volume"])
         df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms")
         df.set_index("timestamp", inplace=True)
         return df
     except Exception as e:
-        print(f"  ⚠️  Datenfehler {symbol}: {e}")
+        print(f"    ⚠️ fetch {symbol} {timeframe}: {e}")
         return None
 
-
 # ============================================================
-#  HAUPT-SCAN
+#  MAIN SCAN LOOP
 # ============================================================
 
 def run_scan(exchange):
     now = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
-    print(f"\n{'═'*55}")
-    print(f"  🚀 NEXUS Scanner startet  |  {now}")
-    print(f"  Timeframe: {TIMEFRAME} + {TF_TREND} Trend  |  Coins: {len(COINS)}")
-    print(f"  Min-Score: {MIN_SCORE}/100")
-    print(f"{'═'*55}")
+    print(f"\n{'═'*60}")
+    print(f"  ⚡ NEXUS QAI Scanner  |  {now}")
+    print(f"  Engine: EMA+StdDev({NEON_LEN},{NEON_MULT}) | TF: {MAIN_TF} | Coins: {len(COINS)}")
+    print(f"  MTF Frames: {', '.join(MTF_FRAMES)}")
+    print(f"{'═'*60}")
 
     signals = []
-    skipped = []
 
     for symbol in COINS:
-        # Hauptdaten holen
-        df = fetch_ohlcv(exchange, symbol, TIMEFRAME)
-        if df is None:
-            skipped.append(symbol)
+        coin = symbol.replace("/USDT", "")
+
+        # ── Fetch main timeframe ─────────────────────────────
+        df_main = fetch(exchange, symbol, MAIN_TF, limit=200)
+        if df_main is None or len(df_main) < 60:
+            print(f"  ⬛ {coin:12s} No data")
+            time.sleep(0.2)
             continue
 
-        # Trend-Zeitrahmen holen (optional, None ist ok)
-        df_trend = fetch_ohlcv(exchange, symbol, TF_TREND, limit=60)
+        # ── Fetch MTF data ────────────────────────────────────
+        mtf_data = {}
+        for tf in MTF_FRAMES:
+            if tf != MAIN_TF:  # skip duplicate
+                mtf_data[tf] = fetch(exchange, symbol, tf, limit=80)
+                time.sleep(0.1)
+        mtf_data[MAIN_TF] = df_main
 
-        signal = analyze(df, df_trend, symbol)
+        # ── Analyze ───────────────────────────────────────────
+        sig = analyze(df_main, mtf_data, symbol)
 
-        rsi_now = calc_rsi(df["close"]).iloc[-1]
-        coin    = symbol.replace("/USDT", "")
+        rsi_now = float(rsi(df_main['close']).iloc[-1])
+        ts_now  = int(calc_t_s(df_main, NEON_LEN, NEON_MULT)[0].iloc[-1])
+        ts_str  = "▲" if ts_now == 1 else ("▼" if ts_now == -1 else "–")
 
-        if signal:
-            score = signal["score"]
-            print(f"  {'🟢' if signal['direction']=='LONG' else '🔴'} SIGNAL: {coin:10s} {signal['direction']:5s}  Score={score}  RSI={rsi_now:.0f}")
-            signals.append(signal)
+        if sig:
+            print(f"  {'🟢' if sig['direction']=='LONG' else '🔴'} SIGNAL  {coin:10s} "
+                  f"{sig['direction']:5s} | Score={sig['score']:3d} | "
+                  f"WinProb={sig['win_prob']:.0f}% | MTF={sig['mtf_conf']:.0f}% | "
+                  f"RSI={rsi_now:.0f} | {sig['tier']}")
+            signals.append(sig)
+            last_signal_dir[coin] = sig["direction"]
 
-            # An alle Kanäle schicken
-            send_to_nexus_app(signal)
-            time.sleep(0.3)
-            send_to_discord(signal)
-            time.sleep(0.3)
-            send_to_telegram(signal)
-            time.sleep(0.5)
+            # Send to all channels
+            send_nexus_app(sig);  time.sleep(0.3)
+            send_discord(sig);    time.sleep(0.3)
+            send_telegram(sig);   time.sleep(0.5)
         else:
-            print(f"  ⬜ Kein Signal:  {coin:10s}  RSI={rsi_now:.0f}")
+            print(f"  ⬜ No signal  {coin:10s} "
+                  f"t_s={ts_str} | RSI={rsi_now:.0f}")
 
-        time.sleep(0.35)  # Binance Rate-Limit
+        time.sleep(0.4)  # Binance rate limit
 
-    # Zusammenfassung
-    print(f"\n{'─'*55}")
-    print(f"  Fertig: {len(signals)} Signal(e) gefunden")
-    if skipped:
-        print(f"  Übersprungen: {', '.join(s.replace('/USDT','') for s in skipped)}")
-    print(f"  Nächster Scan in {SCAN_INTERVAL}s ({SCAN_INTERVAL//60} Min)...")
-    print(f"{'═'*55}\n")
+    print(f"\n{'─'*60}")
+    print(f"  Scan complete: {len(signals)} signal(s)")
+    if signals:
+        for s in signals:
+            c = s['symbol'].replace('/USDT', '')
+            print(f"    → {s['direction']:5s} {c:10s} Score={s['score']} WinProb={s['win_prob']:.0f}%")
+    print(f"  Next scan in {SCAN_INTERVAL}s ({SCAN_INTERVAL//60} min)\n")
 
-    return signals
-
-
-# ============================================================
-#  START
-# ============================================================
 
 def main():
-    print("═" * 55)
-    print("  NEXUS PRO – Lokaler Signal-Scanner")
-    print("  Sendet an: Nexus App + Discord + Telegram")
-    print("═" * 55)
+    print("═" * 60)
+    print("  NEXUS QUANTUM AI PRO – Python Scanner")
+    print("  Port of: Algorithmic Confluence Engine by @Oezkan1983")
+    print("  Sends to: Nexus App + Discord + Telegram")
+    print("═" * 60)
     print(f"\n  Exchange:  {EXCHANGE_NAME.upper()}")
-    print(f"  Timeframe: {TIMEFRAME}  (Trend: {TF_TREND})")
+    print(f"  Timeframe: {MAIN_TF}  |  MTF: {', '.join(MTF_FRAMES)}")
     print(f"  Coins:     {len(COINS)}")
-    print(f"  Intervall: alle {SCAN_INTERVAL}s")
-    print(f"\n  Drücke STRG+C zum Beenden\n")
+    print(f"  Interval:  every {SCAN_INTERVAL}s")
+    print(f"\n  STRG+C zum Beenden\n")
 
+    exchange = getattr(ccxt, EXCHANGE_NAME)({"enableRateLimit": True})
     try:
-        exchange = getattr(ccxt, EXCHANGE_NAME)({"enableRateLimit": True})
         exchange.load_markets()
-        print(f"  ✅ Exchange verbunden: {exchange.name}\n")
+        print(f"  ✅ Connected: {exchange.name}\n")
     except Exception as e:
-        print(f"  ❌ Exchange-Verbindung fehlgeschlagen: {e}")
-        return
+        print(f"  ❌ Connection failed: {e}"); return
 
     scan_count = 0
-
     while True:
         try:
             scan_count += 1
             print(f"  Scan #{scan_count}")
             run_scan(exchange)
             time.sleep(SCAN_INTERVAL)
-
         except KeyboardInterrupt:
-            print("\n\n  Scanner gestoppt. Tschüss! 👋")
-            break
+            print("\n  Scanner stopped. 👋"); break
         except ccxt.NetworkError as e:
-            print(f"\n  ⚠️  Netzwerkfehler: {e}")
-            print("  Warte 30s und versuche es erneut...")
+            print(f"\n  ⚠️ Network error: {e}\n  Retry in 30s...")
             time.sleep(30)
         except Exception as e:
-            print(f"\n  ❌ Fehler: {e}")
-            print("  Warte 60s...")
+            print(f"\n  ❌ Error: {e}\n  Retry in 60s...")
             time.sleep(60)
 
 
