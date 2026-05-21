@@ -58,10 +58,16 @@ SCAN_INTERVAL = 300    # Seconds between full scans
 MTF_FRAMES = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"]
 
 # Minimum signal quality score to send (0-100)
-MIN_SCORE = 35
+MIN_SCORE = 25
 
-# Track last signal direction per coin (avoid duplicate signals)
-last_signal_dir: dict[str, str] = {}
+# How many bars back to look for a state change (1 = only last bar, 3 = more signals)
+STATE_LOOKBACK = 3
+
+# Don't resend same direction for same coin within this many hours
+RESEND_COOLDOWN_H = 4
+
+# Track last signal per coin {coin: {"dir": str, "time": float}}
+last_signal: dict[str, dict] = {}
 
 # ============================================================
 #  CORE INDICATOR FUNCTIONS (Faithful Pine Script port)
@@ -320,23 +326,37 @@ def analyze(df: pd.DataFrame, mtf_data: dict, symbol: str) -> dict | None:
     ts_series, eng_upper, eng_basis, eng_lower = calc_t_s(df, NEON_LEN, NEON_MULT)
     f_pow_series = calc_f_pow(df, eng_upper, eng_lower)
 
-    t_now  = int(ts_series.iloc[-1])
-    t_prev = int(ts_series.iloc[-2])
-    f_pow  = float(f_pow_series.iloc[-1])
+    f_pow = float(f_pow_series.iloc[-1])
+    coin  = symbol.replace("/USDT", "")
 
-    # Raw signal: state change (Pine Script: raw_long / raw_short)
-    raw_long  = (t_now == 1  and t_prev != 1)
-    raw_short = (t_now == -1 and t_prev != -1)
+    # Raw signal: state change within last STATE_LOOKBACK bars
+    raw_long = raw_short = False
+    for i in range(-1, -(STATE_LOOKBACK + 1), -1):
+        try:
+            t_cur = int(ts_series.iloc[i])
+            t_pre = int(ts_series.iloc[i - 1])
+        except IndexError:
+            break
+        if t_cur == 1 and t_pre != 1:
+            raw_long = True; break
+        elif t_cur == -1 and t_pre != -1:
+            raw_short = True; break
+
+    t_now = int(ts_series.iloc[-1])
 
     if not raw_long and not raw_short:
+        print(f"      ↳ {coin}: no state change in last {STATE_LOOKBACK} bars (t_s={t_now})")
         return None
 
     direction = "LONG" if raw_long else "SHORT"
 
-    # Avoid same-direction repeat
-    coin = symbol.replace("/USDT", "")
-    if last_signal_dir.get(coin) == direction:
-        return None
+    # Time-based cooldown: skip same direction within RESEND_COOLDOWN_H
+    prev = last_signal.get(coin)
+    if prev and prev["dir"] == direction:
+        elapsed_h = (time.time() - prev["time"]) / 3600
+        if elapsed_h < RESEND_COOLDOWN_H:
+            print(f"      ↳ {coin}: cooldown ({elapsed_h:.1f}h < {RESEND_COOLDOWN_H}h, same {direction})")
+            return None
 
     # ── Core indicators ───────────────────────────────────────
     rsi_series  = rsi(close); rsi_val = float(rsi_series.iloc[-1])
@@ -385,6 +405,7 @@ def analyze(df: pd.DataFrame, mtf_data: dict, symbol: str) -> dict | None:
     score = float(np.clip(eq*0.25 + ai_prec*0.35 + dna*0.15 + mc*0.15 + ofi_s*0.10, 0, 100))
 
     if score < MIN_SCORE:
+        print(f"      ↳ {coin}: score too low ({score:.0f} < {MIN_SCORE})")
         return None
 
     # ── MTF Confluence ────────────────────────────────────────
@@ -663,7 +684,7 @@ def run_scan(exchange):
                   f"WinProb={sig['win_prob']:.0f}% | MTF={sig['mtf_conf']:.0f}% | "
                   f"RSI={rsi_now:.0f} | {sig['tier']}")
             signals.append(sig)
-            last_signal_dir[coin] = sig["direction"]
+            last_signal[coin] = {"dir": sig["direction"], "time": time.time()}
 
             # Send to all channels
             send_nexus_app(sig);  time.sleep(0.3)
@@ -684,6 +705,28 @@ def run_scan(exchange):
     print(f"  Next scan in {SCAN_INTERVAL}s ({SCAN_INTERVAL//60} min)\n")
 
 
+def send_startup_test():
+    """Send a test message to Discord and Telegram so you know they work."""
+    ts = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
+    msg = f"⚡ NEXUS QAI Scanner gestartet – {ts}\nScanne {len(COINS)} Coins alle {SCAN_INTERVAL//60} Min auf {MAIN_TF}\nMin. Score: {MIN_SCORE} | State-Lookback: {STATE_LOOKBACK} Bars"
+
+    # Discord
+    try:
+        r = requests.post(DISCORD_WEBHOOK, json={"content": msg}, timeout=10)
+        print(f"  Discord Startup: {'✅' if r.status_code in (200,204) else f'⚠️ {r.status_code} {r.text[:80]}'}")
+    except Exception as e:
+        print(f"  Discord Startup: ❌ {e}")
+
+    # Telegram
+    try:
+        url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+        r = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": msg}, timeout=5)
+        ok = r.json().get("ok")
+        print(f"  Telegram Startup: {'✅' if ok else f'⚠️ {r.text[:80]}'}")
+    except Exception as e:
+        print(f"  Telegram Startup: ❌ {e}")
+
+
 def main():
     print("═" * 60)
     print("  NEXUS QUANTUM AI PRO – Python Scanner")
@@ -694,6 +737,7 @@ def main():
     print(f"  Timeframe: {MAIN_TF}  |  MTF: {', '.join(MTF_FRAMES)}")
     print(f"  Coins:     {len(COINS)}")
     print(f"  Interval:  every {SCAN_INTERVAL}s")
+    print(f"  Min Score: {MIN_SCORE}  |  Lookback: {STATE_LOOKBACK} bars")
     print(f"\n  STRG+C zum Beenden\n")
 
     exchange = getattr(ccxt, EXCHANGE_NAME)({"enableRateLimit": True})
@@ -702,6 +746,10 @@ def main():
         print(f"  ✅ Connected: {exchange.name}\n")
     except Exception as e:
         print(f"  ❌ Connection failed: {e}"); return
+
+    print("  Sende Startup-Test an Discord & Telegram...")
+    send_startup_test()
+    print()
 
     scan_count = 0
     while True:
