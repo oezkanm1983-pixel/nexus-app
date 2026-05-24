@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BTC Liquidation Heatmap</title>
+  <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: #0d1117;
+      color: #e6edf3;
+      font-family: 'Segoe UI', 'Consolas', monospace;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* ── Header ── */
+    #header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 20px;
+      background: #161b22;
+      border-bottom: 1px solid #21262d;
+      flex-shrink: 0;
+    }
+    #header h1 {
+      font-size: 18px;
+      font-weight: 700;
+      color: #f7931a;
+      letter-spacing: 1px;
+    }
+    #header h1 span { color: #e6edf3; }
+
+    #ws-status {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+    }
+    #demo-badge {
+      display: none;
+      background: #f7931a22;
+      border: 1px solid #f7931a66;
+      color: #f7931a;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 10px;
+      letter-spacing: 0.5px;
+    }
+    #ws-dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: #555;
+      transition: background 0.3s;
+    }
+    #ws-dot.on  { background: #3fb950; box-shadow: 0 0 6px #3fb950; }
+    #ws-dot.off { background: #f85149; box-shadow: 0 0 6px #f85149; }
+
+    #price-display {
+      font-size: 22px;
+      font-weight: 700;
+      color: #f7931a;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* ── Stats bar ── */
+    #stats-bar {
+      display: flex;
+      gap: 16px;
+      padding: 8px 20px;
+      background: #0d1117;
+      border-bottom: 1px solid #21262d;
+      flex-shrink: 0;
+    }
+    .stat-card {
+      background: #161b22;
+      border: 1px solid #21262d;
+      border-radius: 6px;
+      padding: 6px 14px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-width: 110px;
+    }
+    .stat-label { font-size: 10px; color: #8b949e; text-transform: uppercase; letter-spacing: 0.5px; }
+    .stat-value { font-size: 15px; font-weight: 600; margin-top: 2px; }
+    .stat-value.red   { color: #f85149; }
+    .stat-value.green { color: #3fb950; }
+    .stat-value.white { color: #e6edf3; }
+    .stat-value.orange { color: #f7931a; }
+
+    /* ── Main layout ── */
+    #main {
+      display: flex;
+      flex: 1;
+      overflow: hidden;
+      gap: 0;
+    }
+
+    #chart-area {
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+    }
+    #heatmap {
+      width: 100%;
+      height: 100%;
+    }
+
+    /* ── Side feed ── */
+    #feed {
+      width: 220px;
+      background: #161b22;
+      border-left: 1px solid #21262d;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    #feed-header {
+      padding: 10px 12px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #8b949e;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      border-bottom: 1px solid #21262d;
+      flex-shrink: 0;
+    }
+    #feed-list {
+      flex: 1;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: #21262d transparent;
+    }
+    .feed-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 5px 12px;
+      border-bottom: 1px solid #0d1117;
+      font-size: 11px;
+      animation: fadeIn 0.3s ease;
+    }
+    @keyframes fadeIn { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
+    .feed-item .liq-type { font-weight: 700; width: 44px; }
+    .feed-item .liq-type.long  { color: #f85149; }
+    .feed-item .liq-type.short { color: #3fb950; }
+    .feed-item .liq-price { color: #8b949e; font-size: 10px; }
+    .feed-item .liq-val   { color: #e6edf3; text-align: right; font-weight: 600; }
+
+    /* ── Legend ── */
+    #legend {
+      display: flex;
+      justify-content: center;
+      gap: 20px;
+      padding: 6px 20px;
+      background: #0d1117;
+      border-top: 1px solid #21262d;
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+    .legend-item { display: flex; align-items: center; gap: 6px; }
+    .legend-dot { width: 12px; height: 12px; border-radius: 2px; }
+
+    /* ── Refresh indicator ── */
+    #refresh-bar {
+      position: absolute;
+      bottom: 0; left: 0;
+      height: 2px;
+      background: #f7931a;
+      transition: width linear;
+      width: 100%;
+      opacity: 0.6;
+    }
+  </style>
+</head>
+<body>
+
+<div id="header">
+  <h1>&#8383; <span>BTC</span> Liquidation Heatmap</h1>
+  <div id="price-display">--</div>
+  <div id="ws-status">
+    <div id="ws-dot"></div>
+    <span id="ws-label">Verbinde...</span>
+    <span id="demo-badge">DEMO</span>
+  </div>
+</div>
+
+<div id="stats-bar">
+  <div class="stat-card">
+    <span class="stat-label">Liquidationen (2h)</span>
+    <span class="stat-value white" id="stat-count">--</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Gesamt Volumen</span>
+    <span class="stat-value orange" id="stat-total">--</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Long Liq.</span>
+    <span class="stat-value red" id="stat-long">--</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Short Liq.</span>
+    <span class="stat-value green" id="stat-short">--</span>
+  </div>
+</div>
+
+<div id="main">
+  <div id="chart-area">
+    <div id="heatmap"></div>
+    <div id="refresh-bar"></div>
+  </div>
+  <div id="feed">
+    <div id="feed-header">Live Feed</div>
+    <div id="feed-list"></div>
+  </div>
+</div>
+
+<div id="legend">
+  <div class="legend-item">
+    <div class="legend-dot" style="background:#f85149;"></div>
+    <span>LONG liquidiert (SELL-Order)</span>
+  </div>
+  <div class="legend-item">
+    <div class="legend-dot" style="background:#3fb950;"></div>
+    <span>SHORT liquidiert (BUY-Order)</span>
+  </div>
+  <div class="legend-item">
+    <div class="legend-dot" style="background:#1f2937; border:1px solid #374151;"></div>
+    <span>Keine Aktivität</span>
+  </div>
+</div>
+
+<script>
+  const REFRESH_MS = 5000;
+  let plotInitialized = false;
+
+  // ── Custom diverging colorscale: green → dark → red ──
+  const COLORSCALE = [
+    [0.0,  '#00ff88'],
+    [0.1,  '#00cc66'],
+    [0.2,  '#009944'],
+    [0.35, '#1f3028'],
+    [0.5,  '#0d1117'],
+    [0.65, '#3d1a1a'],
+    [0.8,  '#993322'],
+    [0.9,  '#cc4422'],
+    [1.0,  '#ff3300'],
+  ];
+
+  async function fetchHeatmap() {
+    const res = await fetch('/api/heatmap');
+    return res.json();
+  }
+
+  async function fetchRecent() {
+    const res = await fetch('/api/recent');
+    return res.json();
+  }
+
+  function updateStats(data) {
+    const s = data.stats;
+    document.getElementById('stat-count').textContent = s.count.toLocaleString();
+    document.getElementById('stat-total').textContent = `$${s.total_m.toFixed(2)}M`;
+    document.getElementById('stat-long').textContent  = `$${s.long_m.toFixed(2)}M`;
+    document.getElementById('stat-short').textContent = `$${s.short_m.toFixed(2)}M`;
+
+    const priceEl = document.getElementById('price-display');
+    if (data.current_price > 0) {
+      priceEl.textContent = `$${data.current_price.toLocaleString('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1})}`;
+    }
+
+    const dot   = document.getElementById('ws-dot');
+    const label = document.getElementById('ws-label');
+    const demoBadge = document.getElementById('demo-badge');
+    if (data.demo_mode) {
+      dot.className = 'on';
+      label.textContent = 'Demo';
+      demoBadge.style.display = 'inline';
+    } else if (data.ws_connected) {
+      dot.className = 'on';
+      label.textContent = 'Live';
+      demoBadge.style.display = 'none';
+    } else {
+      dot.className = 'off';
+      label.textContent = 'Verbinde...';
+      demoBadge.style.display = 'none';
+    }
+  }
+
+  function buildPlot(data) {
+    const net = data.net;
+    const timeLabels  = data.time_labels;
+    const priceLabels = data.price_labels;
+
+    // Find symmetric max for colorscale
+    let maxVal = 0;
+    for (const row of net) for (const v of row) if (Math.abs(v) > maxVal) maxVal = Math.abs(v);
+    if (maxVal === 0) maxVal = 1;
+
+    // Current price line position
+    const curPrice   = data.current_price;
+    const minPrice   = data.min_price;
+    const bucketSize = data.price_bucket_size;
+    const priceIdx   = (curPrice - minPrice) / bucketSize;
+
+    const trace = {
+      z: net,
+      x: timeLabels,
+      y: priceLabels,
+      type: 'heatmap',
+      colorscale: COLORSCALE,
+      zmin: -maxVal,
+      zmax:  maxVal,
+      showscale: true,
+      hoverongaps: false,
+      colorbar: {
+        title: { text: '$K', font: { color: '#8b949e', size: 11 } },
+        tickfont: { color: '#8b949e', size: 10 },
+        len: 0.8,
+        thickness: 12,
+      },
+      hovertemplate: '<b>Zeit:</b> %{x}<br><b>Preis:</b> %{y}<br><b>Netto:</b> $%{z:.1f}K<extra></extra>',
+    };
+
+    const layout = {
+      paper_bgcolor: '#0d1117',
+      plot_bgcolor:  '#0d1117',
+      margin: { t: 10, b: 50, l: 80, r: 80 },
+      xaxis: {
+        title: { text: 'Uhrzeit (UTC)', font: { color: '#8b949e', size: 11 } },
+        tickfont: { color: '#8b949e', size: 9 },
+        gridcolor: '#21262d',
+        linecolor: '#21262d',
+        nticks: 20,
+      },
+      yaxis: {
+        title: { text: 'BTC Preis (USD)', font: { color: '#8b949e', size: 11 } },
+        tickfont: { color: '#8b949e', size: 9 },
+        gridcolor: '#21262d',
+        linecolor: '#21262d',
+        nticks: 20,
+      },
+      shapes: priceIdx >= 0 && priceIdx <= net.length ? [{
+        type: 'line',
+        x0: timeLabels[0],
+        x1: timeLabels[timeLabels.length - 1],
+        y0: priceLabels[Math.round(priceIdx)],
+        y1: priceLabels[Math.round(priceIdx)],
+        line: { color: '#f7931a', width: 1.5, dash: 'dot' },
+      }] : [],
+      annotations: priceIdx >= 0 && priceIdx < priceLabels.length ? [{
+        x: timeLabels[timeLabels.length - 1],
+        y: priceLabels[Math.round(priceIdx)],
+        text: `  $${curPrice.toLocaleString('en-US', {maximumFractionDigits: 0})}`,
+        showarrow: false,
+        font: { color: '#f7931a', size: 11, family: 'monospace' },
+        xanchor: 'left',
+      }] : [],
+    };
+
+    const config = {
+      responsive: true,
+      displayModeBar: false,
+    };
+
+    if (!plotInitialized) {
+      Plotly.newPlot('heatmap', [trace], layout, config);
+      plotInitialized = true;
+    } else {
+      Plotly.react('heatmap', [trace], layout, config);
+    }
+  }
+
+  function updateFeed(items) {
+    const list = document.getElementById('feed-list');
+    list.innerHTML = '';
+    for (const item of items.slice(0, 60)) {
+      const div = document.createElement('div');
+      div.className = 'feed-item';
+      const typeClass = item.type === 'LONG' ? 'long' : 'short';
+      div.innerHTML = `
+        <span class="liq-type ${typeClass}">${item.type}</span>
+        <span class="liq-price">$${item.price.toLocaleString('en-US', {maximumFractionDigits: 0})}</span>
+        <span class="liq-val">$${item.value_k.toFixed(1)}K</span>
+      `;
+      list.appendChild(div);
+    }
+  }
+
+  // ── Refresh progress bar ──
+  let barStart = null;
+  function animateBar(ts) {
+    if (!barStart) barStart = ts;
+    const elapsed = ts - barStart;
+    const pct = Math.min(100 - (elapsed / REFRESH_MS) * 100, 100);
+    document.getElementById('refresh-bar').style.width = pct + '%';
+    if (elapsed < REFRESH_MS) requestAnimationFrame(animateBar);
+  }
+
+  async function refresh() {
+    barStart = null;
+    requestAnimationFrame(animateBar);
+    try {
+      const [heatData, recentData] = await Promise.all([fetchHeatmap(), fetchRecent()]);
+      if (!heatData.error) {
+        buildPlot(heatData);
+        updateStats(heatData);
+      }
+      updateFeed(recentData);
+    } catch (e) {
+      console.error('Refresh error:', e);
+    }
+  }
+
+  // Initial load + interval
+  refresh();
+  setInterval(refresh, REFRESH_MS);
+
+  // Resize handler
+  window.addEventListener('resize', () => {
+    if (plotInitialized) Plotly.relayout('heatmap', {});
+  });
+</script>
+</body>
+</html>
